@@ -418,22 +418,6 @@
   color: var(--tm-hud-muted);
 }
 
-.tm-app.tm-theme-hud .tm-task-value-common {
-  color: #dce8ed;
-}
-
-.tm-app.tm-theme-hud .tm-task-value-rare {
-  color: #9befff;
-}
-
-.tm-app.tm-theme-hud .tm-task-value-epic {
-  color: #a2f2d7;
-}
-
-.tm-app.tm-theme-hud .tm-task-value-legendary {
-  color: #ffd891;
-}
-
 .tm-app.tm-theme-hud .tm-button,
 .tm-service-dialog.tm-theme-hud .tm-button,
 .tm-task-editor-modal.tm-theme-hud .tm-button {

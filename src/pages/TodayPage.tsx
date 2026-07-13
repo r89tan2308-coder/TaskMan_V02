@@ -1086,15 +1086,6 @@ const getTaskValue = (task: Task) =>
 
 const getCompletionRewardText = (task: Task) => task.completionReward?.trim() ?? '';
 
-
-const getTaskValueToneClass = (taskValue: number) => {
-  const normalized = Math.max(1, Math.min(10, Math.round(taskValue)));
-  if (normalized >= 9) return 'tm-task-value-legendary';
-  if (normalized >= 7) return 'tm-task-value-epic';
-  if (normalized >= 4) return 'tm-task-value-rare';
-  return 'tm-task-value-common';
-};
-
 const escapeIcsText = (value: string) =>
   value
     .replace(/\\/g, '\\\\')
@@ -1653,8 +1644,7 @@ function TaskCard({
   const quotaReached = Boolean(quotaStatus?.reached);
   const quotaPeriodLabel = quotaStatus?.per === 'month' ? copy.month : copy.week;
   const showDetails = !hasChecklist || expanded;
-  const taskValueToneClass = getTaskValueToneClass(taskValue);
-  const titleClassName = `tm-task-title ${taskValueToneClass} ${
+  const titleClassName = `tm-task-title tm-task-title-rarity ${
     expanded ? 'whitespace-normal break-words' : 'whitespace-normal break-words sm:truncate'
   }`;
   const handleToggle = () => {
@@ -1801,7 +1791,11 @@ function TaskCard({
                       className="mt-1 h-4 w-4 accent-amber-500"
                       disabled={busy}
                     />
-                    <span className={item.done ? 'line-through text-amber-200/60' : ''}>
+                    <span
+                      className={`tm-task-checklist-item ${
+                        item.done ? 'tm-task-checklist-item-done line-through text-amber-200/60' : ''
+                      }`}
+                    >
                       {item.text}
                     </span>
                   </label>
@@ -1897,7 +1891,6 @@ function OverdueTaskCard({
   const hasChecklist = checklistItems.length > 0;
   const checklistProgress = getChecklistProgressPercent(checklistItems);
   const showDetails = !hasChecklist || expanded;
-  const taskValueToneClass = getTaskValueToneClass(taskValue);
   const handleToggle = () => onToggle(task.id);
 
   return (
@@ -1933,7 +1926,7 @@ function OverdueTaskCard({
                 {expanded ? 'v' : '>'}
               </button>
             ) : null}
-          <p className={`tm-task-title ${taskValueToneClass} flex-1`}>{task.title}</p>
+          <p className="tm-task-title tm-task-title-rarity flex-1">{task.title}</p>
           </div>
           {hasChecklist ? (
             <div className="mt-1">
@@ -2029,7 +2022,11 @@ function OverdueTaskCard({
                       className="mt-1 h-4 w-4 accent-amber-500"
                       disabled={busy}
                     />
-                    <span className={item.done ? 'line-through text-amber-200/60' : ''}>
+                    <span
+                      className={`tm-task-checklist-item ${
+                        item.done ? 'tm-task-checklist-item-done line-through text-amber-200/60' : ''
+                      }`}
+                    >
                       {item.text}
                     </span>
                   </label>
@@ -2079,7 +2076,7 @@ function TaskEmptyState({
 }) {
   return (
     <div className="tm-card px-4 py-4 space-y-1">
-      <p className="tm-task-title tm-task-value-common text-base">{title}</p>
+      <p className="tm-task-title text-base">{title}</p>
       <p className="text-sm text-amber-200/70">{text}</p>
     </div>
   );
@@ -2572,7 +2569,6 @@ function ExecutionTaskCard({
   const copy = TODAY_COPY[locale];
   const rarityStyle = RARITY_STYLES[task.rarity] ?? RARITY_STYLES.common;
   const taskValue = getTaskValue(task);
-  const taskValueToneClass = getTaskValueToneClass(taskValue);
   const deadlineDate = overdue ? getCurrentPeriodDeadline(task) : getNextDeadlineDate(task);
   const deadlineLabel = formatDeadline(deadlineDate, locale);
   const overdueLabel = overdue ? formatOverdueLabel(deadlineDate, new Date(), copy.relativeTime) : null;
@@ -2733,7 +2729,7 @@ function ExecutionTaskCard({
               }
             >
               <span className="tm-task-order-number">{displayPosition}</span>
-              <span className={`tm-task-title ${taskValueToneClass} min-w-0 flex-1 whitespace-normal break-words`}>
+              <span className="tm-task-title tm-task-title-rarity min-w-0 flex-1 whitespace-normal break-words">
                 {task.title}
               </span>
             </button>
@@ -2761,7 +2757,7 @@ function ExecutionTaskCard({
           </div>
           <p className="text-sm text-amber-200/80 flex flex-wrap items-center gap-2">
             <span>
-              {copy.periodicityLabels[task.periodicity]} · <span className={rarityStyle.text}>{copy.rarityLabels[task.rarity]}</span> ·
+              {copy.periodicityLabels[task.periodicity]} · <span className={rarityStyle.text}>{copy.rarityLabels[task.rarity]}</span> ·{' '}
               {copy.valueLabel} {taskValue}
             </span>
           </p>
@@ -2955,7 +2951,13 @@ function ExecutionTaskCard({
                       className="mt-1 h-4 w-4 accent-amber-500"
                       disabled={busy}
                     />
-                    <span className={item.done ? 'line-through text-amber-200/60' : ''}>{item.text}</span>
+                    <span
+                      className={`tm-task-checklist-item ${
+                        item.done ? 'tm-task-checklist-item-done line-through text-amber-200/60' : ''
+                      }`}
+                    >
+                      {item.text}
+                    </span>
                   </label>
                 ))}
               </div>
@@ -4322,8 +4324,8 @@ export function TodayPage() {
   );
 
   return (
-    <div className="min-h-screen">
-      <div className="max-w-5xl mx-auto px-2 pt-1 pb-1">
+    <div className="tm-today-page min-h-screen">
+      <div className="tm-today-content max-w-5xl mx-auto px-2 pt-1 pb-1">
         <div className="tm-frame tm-reveal space-y-4 px-2 pt-1 pb-2">
           {topSummarySection}
 
@@ -4629,21 +4631,22 @@ export function TodayPage() {
                       </div>
                       {nextPreviewTasks.length > 0 ? (
                         <div className="space-y-2">
-                          {nextPreviewTasks.map((task) => (
-                            <div key={`next-preview-${task.id}`} className="tm-card px-4 py-3 space-y-1">
-                              <p className={`tm-task-title ${getTaskValueToneClass(getTaskValue(task))} text-base`}>
-                                {task.title}
-                              </p>
-                              <p className="text-xs text-amber-200/70">
-                                {(() => {
-                                  const nextDeadlineLabel = formatDeadline(getNextDeadlineDate(task), locale);
-                                  return nextDeadlineLabel
-                                    ? `${copy.periodicityLabels[task.periodicity]} · ${nextDeadlineLabel}`
-                                    : copy.periodicityLabels[task.periodicity];
-                                })()}
-                              </p>
-                            </div>
-                          ))}
+                          {nextPreviewTasks.map((task) => {
+                            const nextRarityStyle = RARITY_STYLES[task.rarity] ?? RARITY_STYLES.common;
+                            const nextDeadlineLabel = formatDeadline(getNextDeadlineDate(task), locale);
+                            const nextMetadata = `${copy.periodicityLabels[task.periodicity]} · ${copy.valueLabel} ${getTaskValue(task)}`;
+                            return (
+                              <div
+                                key={`next-preview-${task.id}`}
+                                className={`tm-card ${nextRarityStyle.accent} border-l-4 ${nextRarityStyle.border} px-4 py-3 space-y-1`}
+                              >
+                                <p className="tm-task-title tm-task-title-rarity text-base">{task.title}</p>
+                                <p className="text-xs text-amber-200/70">
+                                  {nextDeadlineLabel ? `${nextMetadata} · ${nextDeadlineLabel}` : nextMetadata}
+                                </p>
+                              </div>
+                            );
+                          })}
                         </div>
                       ) : (
                         <TaskEmptyState

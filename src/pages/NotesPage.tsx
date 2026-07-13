@@ -625,7 +625,7 @@ export function NotesPage() {
                   >
                     <div className="flex items-start gap-3">
                       <div
-                        className={`tm-drag-handle min-w-0 flex-1 ${
+                        className={`tm-drag-handle tm-note-summary-trigger min-w-0 flex-1 ${
                           dragEnabled ? '' : 'tm-drag-disabled'
                         }`}
                         draggable={dragEnabled}

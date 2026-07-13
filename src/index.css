@@ -1162,7 +1162,7 @@
 .tm-task-title {
   font-size: 1.1rem;
   font-weight: 700;
-  color: var(--tm-task-value-color, var(--tm-rarity-color, #f3e6c8));
+  color: var(--tm-rarity-color, #f3e6c8);
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
 }
 
@@ -1300,29 +1300,14 @@
 }
 
 .tm-task-title-muted {
-  color: color-mix(in srgb, var(--tm-task-value-color, #c7a36b) 42%, #3b2a1a);
+  color: color-mix(in srgb, var(--tm-rarity-color, #c7a36b) 42%, #3b2a1a);
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
   .tm-card-muted .tm-task-title-muted {
-    color: color-mix(in srgb, var(--tm-task-value-color, var(--tm-rarity-color, #c7a36b)) 42%, #3b2a1a);
+    color: color-mix(in srgb, var(--tm-rarity-color, #c7a36b) 42%, #3b2a1a);
   }
 
-  .tm-task-value-common {
-    --tm-task-value-color: #d8bf8d;
-  }
-
-  .tm-task-value-rare {
-    --tm-task-value-color: #8ec7f2;
-  }
-
-  .tm-task-value-epic {
-    --tm-task-value-color: #c5a2ff;
-  }
-
-  .tm-task-value-legendary {
-    --tm-task-value-color: #f2c373;
-  }
 
   .tm-title {
     color: var(--tm-gold-bright);
@@ -3763,7 +3748,7 @@
   }
 
   .tm-app.tm-theme-classic .tm-task-title {
-    color: var(--tm-task-value-color, #e0c57e);
+    color: var(--tm-rarity-color, #e0c57e);
     font-family: var(--tm-font-title);
     font-weight: 700;
     letter-spacing: 0;
@@ -3773,7 +3758,7 @@
   }
 
   .tm-app.tm-theme-classic .tm-task-title-muted {
-    color: color-mix(in srgb, var(--tm-task-value-color, #d7bd82) 38%, #2d1a0e);
+    color: color-mix(in srgb, var(--tm-rarity-color, #d7bd82) 38%, #2d1a0e);
     text-shadow: 0 1px 0 rgba(255, 235, 175, 0.32);
   }
 
@@ -3785,21 +3770,6 @@
     font-family: var(--tm-font-title);
   }
 
-  .tm-app.tm-theme-classic .tm-task-value-common {
-    --tm-task-value-color: #d8bc78;
-  }
-
-  .tm-app.tm-theme-classic .tm-task-value-rare {
-    --tm-task-value-color: #77d0ff;
-  }
-
-  .tm-app.tm-theme-classic .tm-task-value-epic {
-    --tm-task-value-color: #c98cff;
-  }
-
-  .tm-app.tm-theme-classic .tm-task-value-legendary {
-    --tm-task-value-color: #ffd36d;
-  }
 
   .tm-app.tm-theme-classic .tm-button {
     position: relative;
@@ -6906,7 +6876,7 @@
 }
 
 .tm-app.tm-theme-classic .tm-task-title {
-  color: color-mix(in srgb, var(--tm-task-value-color, var(--tm-rarity-color, #f3e6c8)) 78%, #f6ead1);
+  color: color-mix(in srgb, var(--tm-rarity-color, #f3e6c8) 78%, #f6ead1);
   text-shadow: none;
   font-weight: 720;
 }

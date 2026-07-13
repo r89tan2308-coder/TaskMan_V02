@@ -1,0 +1,191 @@
+/*
+ * Classic readability pass 2.
+ * Keeps the WoW-like metal, brass, rarity and action language intact while
+ * separating decorative headings from working text. Calendar and layout
+ * breakpoints are intentionally outside this pass.
+ */
+
+/* A note can stay expandable even when there is nothing to reorder. */
+.tm-app .tm-note-summary-trigger.tm-drag-disabled {
+  cursor: pointer;
+  opacity: 1;
+}
+
+.tm-app.tm-theme-classic {
+  --tm-readable-body: 'Segoe UI Variable', 'Segoe UI', Inter, Roboto, Arial, sans-serif;
+  --tm-readable-display: 'Friz Quadrata', 'Book Antiqua', 'Palatino Linotype', Georgia, serif;
+}
+
+/* The typography split is intentionally scoped to Today, not Calendar. */
+.tm-app.tm-theme-classic .tm-today-content {
+  color: #eee9df;
+  font-family: var(--tm-readable-body);
+}
+
+.tm-app.tm-theme-classic .tm-today-content input,
+.tm-app.tm-theme-classic .tm-today-content textarea,
+.tm-app.tm-theme-classic .tm-today-content select,
+.tm-app.tm-theme-classic .tm-today-content button,
+.tm-app.tm-theme-classic .tm-today-content .tm-label,
+.tm-app.tm-theme-classic .tm-today-content .tm-eyebrow,
+.tm-app.tm-theme-classic .tm-today-content .tm-badge,
+.tm-app.tm-theme-classic .tm-today-content .tm-chip,
+.tm-app.tm-theme-classic .tm-today-content .tm-task-tag,
+.tm-app.tm-theme-classic .tm-today-content .tm-task-order-number {
+  font-family: var(--tm-readable-body);
+}
+
+.tm-app.tm-theme-classic .tm-today-content h1,
+.tm-app.tm-theme-classic .tm-today-content h2,
+.tm-app.tm-theme-classic .tm-today-content h3,
+.tm-app.tm-theme-classic .tm-today-content .tm-title,
+.tm-app.tm-theme-classic .tm-today-content .tm-task-title,
+.tm-app.tm-theme-classic .tm-today-content .tm-value,
+.tm-app.tm-theme-classic .tm-today-content .tm-rarity-text {
+  font-family: var(--tm-readable-display);
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-task-title {
+  line-height: 1.28;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .text-sm {
+  line-height: 1.42;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .text-xs {
+  line-height: 1.36;
+}
+
+/* Working copy is neutral; gold remains reserved for headings and rewards. */
+.tm-app.tm-theme-classic .tm-today-content .text-amber-50,
+.tm-app.tm-theme-classic .tm-today-content .text-amber-100,
+.tm-app.tm-theme-classic .tm-today-content .text-amber-100\/90 {
+  color: #eee9df;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .text-amber-200,
+.tm-app.tm-theme-classic .tm-today-content .text-amber-200\/80 {
+  color: #c8c1b4;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .text-amber-200\/70 {
+  color: #aaa398;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .text-amber-200\/60 {
+  color: #908a81;
+}
+
+/* WoW-like rarity language: common is neutral, quality colors remain saturated. */
+.tm-app.tm-theme-classic .tm-today-content .tm-rarity-common {
+  --tm-rarity-color: #ded8c8;
+  --tm-card-accent: rgba(222, 216, 200, 0.11);
+  --tm-card-glow: rgba(222, 216, 200, 0.12);
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-rarity-rare {
+  --tm-rarity-color: #72c7ff;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-rarity-epic {
+  --tm-rarity-color: #c991ff;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-rarity-legendary {
+  --tm-rarity-color: #ffce67;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-card.tm-rarity-common,
+.tm-app.tm-theme-classic .tm-today-content .tm-card.tm-rarity-rare,
+.tm-app.tm-theme-classic .tm-today-content .tm-card.tm-rarity-epic,
+.tm-app.tm-theme-classic .tm-today-content .tm-card.tm-rarity-legendary {
+  border-left-color: var(--tm-rarity-color);
+  border-left-width: 0.18rem;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-task-title-rarity:not(.tm-task-title-muted) {
+  color: var(--tm-rarity-color, #ded8c8);
+  text-shadow:
+    0 1px 0 #000,
+    0 0 9px color-mix(in srgb, var(--tm-rarity-color, #ded8c8) 18%, transparent);
+}
+
+/* Parchment details use ink, including completed checklist rows. */
+.tm-app.tm-theme-classic .tm-today-content .tm-task-details {
+  font-family: var(--tm-readable-body);
+  line-height: 1.48;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-task-details-title {
+  color: #24120b;
+  font-family: var(--tm-readable-display);
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-task-details .tm-task-checklist-item {
+  color: #24120b;
+  opacity: 1;
+}
+
+.tm-app.tm-theme-classic .tm-today-content .tm-task-details .tm-task-checklist-item-done {
+  color: #24120b;
+  opacity: 1;
+  text-decoration-color: #4b2b1c;
+  text-decoration-thickness: 0.08em;
+}
+
+/* Form hints stay secondary, but remain readable on black input surfaces. */
+.tm-app.tm-theme-classic .tm-today-content .tm-input::placeholder,
+.tm-app.tm-theme-classic .tm-today-content textarea::placeholder,
+.tm-task-editor-modal.tm-theme-classic .tm-input::placeholder,
+.tm-task-editor-modal.tm-theme-classic textarea::placeholder {
+  color: rgba(231, 226, 213, 0.64);
+  opacity: 1;
+}
+
+/* Long notes are reading surfaces, not display typography. */
+.tm-app.tm-theme-classic .tm-note-summary-trigger {
+  font-family: var(--tm-readable-body);
+}
+
+.tm-app.tm-theme-classic .tm-note-summary-trigger .tm-note-title {
+  font-family: var(--tm-readable-display);
+  line-height: 1.18;
+}
+
+.tm-app.tm-theme-classic .tm-note-body-inner {
+  max-width: 78ch;
+  color: #e7dfcf;
+  font-family: var(--tm-readable-body);
+  line-height: 1.55;
+}
+
+.tm-app.tm-theme-classic .tm-note-body-inner .tm-stat-note {
+  color: #e7dfcf;
+  font-family: var(--tm-readable-body);
+  line-height: 1.55;
+}
+
+/* Portals sit under body, so stamp the same typography on their themed roots. */
+.tm-task-editor-modal.tm-theme-classic,
+.tm-task-overflow-menu.tm-theme-classic,
+.tm-service-dialog.tm-theme-classic {
+  --tm-readable-body: 'Segoe UI Variable', 'Segoe UI', Inter, Roboto, Arial, sans-serif;
+  --tm-readable-display: 'Friz Quadrata', 'Book Antiqua', 'Palatino Linotype', Georgia, serif;
+  color: #eee9df;
+  font-family: var(--tm-readable-body);
+}
+
+.tm-task-editor-modal.tm-theme-classic input,
+.tm-task-editor-modal.tm-theme-classic textarea,
+.tm-task-editor-modal.tm-theme-classic select,
+.tm-task-editor-modal.tm-theme-classic button,
+.tm-task-overflow-menu.tm-theme-classic .tm-task-overflow-item,
+.tm-service-dialog.tm-theme-classic button {
+  font-family: var(--tm-readable-body);
+}
+
+.tm-task-editor-modal.tm-theme-classic .tm-title,
+.tm-service-dialog.tm-theme-classic .tm-service-dialog-title {
+  font-family: var(--tm-readable-display);
+}

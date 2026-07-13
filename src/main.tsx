@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { initPwa } from './pwa';
 import './index.css';
+import './styles/classic-readability-pass-2.css';
 
 initPwa();
 
