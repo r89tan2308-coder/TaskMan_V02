@@ -1,7 +1,8 @@
 import { getAppMetaValue, setAppMetaValue } from '../db/repositories/appMetaRepo';
 import { listEvents } from '../db/repositories/ledgerRepo';
 import { listTasks } from '../db/repositories/tasksRepo';
-import { reminderCopy } from '../i18n/reminders';
+import { APP_LOCALE_META_KEY, isAppLocale } from '../i18n/appLocale';
+import { reminderTranslations } from '../i18n/reminders';
 import { getTaskReturnCounts } from '../logic/taskReturnCounts';
 import { getNotificationPermissionState, showSafeNotification } from './notificationService';
 
@@ -95,6 +96,11 @@ export const updateReminderSettings = async (patch: Partial<ReminderSettings>) =
   return next;
 };
 
+const getRuntimeReminderCopy = async () => {
+  const savedLocale = await getAppMetaValue<unknown>(APP_LOCALE_META_KEY);
+  return reminderTranslations[isAppLocale(savedLocale) ? savedLocale : 'ru'];
+};
+
 const timeHasPassedToday = (time: string, now: Date) => {
   const [hourRaw, minuteRaw] = time.split(':');
   const hour = Number(hourRaw);
@@ -170,7 +176,11 @@ export const runReminderCheck = async (now = new Date()) => {
     return;
   }
 
-  const [tasks, events] = await Promise.all([listTasks(), listEvents()]);
+  const [tasks, events, copy] = await Promise.all([
+    listTasks(),
+    listEvents(),
+    getRuntimeReminderCopy()
+  ]);
   const counts = getTaskReturnCounts(tasks, events, now);
 
   if (
@@ -183,7 +193,7 @@ export const runReminderCheck = async (now = new Date()) => {
       settings,
       'morningCheckIn',
       now,
-      reminderCopy.todayTasks(counts.todayIncompleteCount)
+      copy.todayTasks(counts.todayIncompleteCount)
     );
     return;
   }
@@ -197,7 +207,7 @@ export const runReminderCheck = async (now = new Date()) => {
       settings,
       'overdueReminder',
       now,
-      reminderCopy.overdueTasks(counts.overdueIncompleteCount)
+      copy.overdueTasks(counts.overdueIncompleteCount)
     );
     return;
   }
@@ -207,7 +217,7 @@ export const runReminderCheck = async (now = new Date()) => {
     timeHasPassedToday(settings.eveningReviewTime, now) &&
     !wasShownToday(settings, 'eveningReview', now)
   ) {
-    await maybeShowReminder(settings, 'eveningReview', now, reminderCopy.eveningReview);
+    await maybeShowReminder(settings, 'eveningReview', now, copy.eveningReview);
   }
 };
 

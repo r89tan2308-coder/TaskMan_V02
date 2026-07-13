@@ -9,6 +9,7 @@ import type {
   TaskChecklistItem
 } from '../entities/task/types';
 import {
+  ALL_ALLOWED_WEEKDAYS,
   WEEKDAY_WEEKENDS,
   WEEKDAY_WORKDAYS,
   normalizeAllowedWeekdays
@@ -25,7 +26,7 @@ const NEW_PROJECT_OPTION_VALUE = '__new__';
 const TODAY_QUEUE_TABS: TaskBucket[] = ['today', 'inbox', 'next', 'backlog'];
 
 type TaskEditorMode = 'create' | 'edit';
-type EditorChip = 'project' | 'repeat' | 'checklist' | 'deadline' | 'progress' | 'skills' | 'comment';
+type EditorChip = 'project' | 'repeat' | 'checklist' | 'deadline' | 'progress' | 'skills' | 'comment' | 'reward';
 
 const TASK_EDITOR_COPY = {
   ru: {
@@ -62,12 +63,12 @@ const TASK_EDITOR_COPY = {
       deadline: 'Срок',
       progress: 'Прогресс',
       skills: 'Навыки',
-      comment: 'Коммент'
+      comment: 'Коммент',
+      reward: 'После'
     },
     yes: 'есть',
     no: 'нет',
     draft: 'черновик',
-    remind: 'напомнить',
     new: 'Новый',
     noProject: 'Без проекта',
     newProject: '+ Новый проект',
@@ -93,8 +94,8 @@ const TASK_EDITOR_COPY = {
       4: 'Чт',
       5: 'Пт',
       6: 'Сб',
-      0: 'Вс'
-    },
+      7: 'Вс'
+    } satisfies Record<AllowedWeekday, string>,
     checklistItems: (count: number) => `${count} пунктов`,
     noChecklistItems: 'Пунктов пока нет.',
     checklistNewItems: 'Новые пункты, по одному на строку',
@@ -102,9 +103,6 @@ const TASK_EDITOR_COPY = {
     add: 'Добавить',
     remove: 'Удалить',
     deadline: 'Срок',
-    reminderMinutes: 'Напомнить за, мин.',
-    reminderPlaceholder: 'Например: 60',
-    reminderHint: 'Напоминание работает только со сроком.',
     trackProgress: 'Отслеживать прогресс',
     progressHint: 'Включи, если задаче нужен процент выполнения.',
     skills: 'Навыки',
@@ -112,6 +110,8 @@ const TASK_EDITOR_COPY = {
     commaSeparated: 'Через запятую.',
     comment: 'Комментарий',
     commentPlaceholder: 'Например: детали, на что обратить внимание',
+    personalReward: 'Личная награда',
+    personalRewardPlaceholder: 'Например: кофе, мультик, 20 минут игры',
     contextProject: (title: string) => `Проект: ${title}`,
     extraOptionsAria: 'Дополнительные параметры задачи',
     cancel: 'Отмена',
@@ -155,12 +155,12 @@ const TASK_EDITOR_COPY = {
       deadline: 'Due',
       progress: 'Progress',
       skills: 'Skills',
-      comment: 'Comment'
+      comment: 'Comment',
+      reward: 'After'
     },
     yes: 'yes',
     no: 'none',
     draft: 'draft',
-    remind: 'reminder',
     new: 'New',
     noProject: 'No project',
     newProject: '+ New project',
@@ -186,8 +186,8 @@ const TASK_EDITOR_COPY = {
       4: 'Thu',
       5: 'Fri',
       6: 'Sat',
-      0: 'Sun'
-    },
+      7: 'Sun'
+    } satisfies Record<AllowedWeekday, string>,
     checklistItems: (count: number) => `${count} item${count === 1 ? '' : 's'}`,
     noChecklistItems: 'No items yet.',
     checklistNewItems: 'New items, one per line',
@@ -195,9 +195,6 @@ const TASK_EDITOR_COPY = {
     add: 'Add',
     remove: 'Remove',
     deadline: 'Due date',
-    reminderMinutes: 'Remind before, min.',
-    reminderPlaceholder: 'Example: 60',
-    reminderHint: 'Reminder works only when a due date is set.',
     trackProgress: 'Track progress',
     progressHint: 'Enable this when the task needs a completion percentage.',
     skills: 'Skills',
@@ -205,6 +202,8 @@ const TASK_EDITOR_COPY = {
     commaSeparated: 'Comma-separated.',
     comment: 'Comment',
     commentPlaceholder: 'Example: details, what to pay attention to',
+    personalReward: 'Personal reward',
+    personalRewardPlaceholder: 'For example: coffee, cartoon, 20 minutes of gaming',
     contextProject: (title: string) => `Project: ${title}`,
     extraOptionsAria: 'Additional task options',
     cancel: 'Cancel',
@@ -231,6 +230,7 @@ const getPortalThemeClassName = () => {
   const appRoot = document.querySelector('.tm-app');
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
   if (appRoot?.classList.contains('tm-theme-hud')) return 'tm-theme-hud';
+  if (appRoot?.classList.contains('tm-theme-vault')) return 'tm-theme-vault';
   return appRoot?.classList.contains('tm-theme-handwritten') ? 'tm-theme-handwritten' : '';
 };
 
@@ -373,7 +373,8 @@ function SkillTagsInput({
   disabled,
   label,
   hint,
-  placeholder
+  placeholder,
+  inputId
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -382,6 +383,7 @@ function SkillTagsInput({
   label: string;
   hint: string;
   placeholder?: string;
+  inputId?: string;
 }) {
   const [focused, setFocused] = useState(false);
   const { current, prefixTokens } = useMemo(() => splitSkillTagsInput(value), [value]);
@@ -411,8 +413,9 @@ function SkillTagsInput({
 
   return (
     <div className="space-y-2">
-      <label className="block text-sm tm-label mb-1">{label}</label>
+      <label className="block text-sm tm-label mb-1" htmlFor={inputId}>{label}</label>
       <input
+        id={inputId}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onFocus={() => setFocused(true)}
@@ -518,12 +521,12 @@ function WeekdaySelector({
         </button>
       </div>
       <div className="tm-weekday-buttons flex flex-wrap gap-2">
-        {(Object.entries(copy.weekdayShortLabels) as Array<[string, string]>).map(([weekday, label]) => {
-          const numericWeekday = Number(weekday) as AllowedWeekday;
+        {ALL_ALLOWED_WEEKDAYS.map((numericWeekday) => {
+          const label = copy.weekdayShortLabels[numericWeekday];
           const active = normalizedValue?.includes(numericWeekday) ?? false;
           return (
             <button
-              key={weekday}
+              key={numericWeekday}
               type="button"
               className={`tm-button tm-button-sm ${active ? 'tm-button-primary' : 'tm-button-ghost'}`}
               onClick={() => toggleWeekday(numericWeekday)}
@@ -576,6 +579,7 @@ export function TaskEditorModal({
   const [quotaPer, setQuotaPer] = useState<'week' | 'month'>('week');
   const [value, setValue] = useState(5);
   const [comment, setComment] = useState('');
+  const [completionReward, setCompletionReward] = useState('');
   const [checklistDraft, setChecklistDraft] = useState<TaskChecklistItem[]>([]);
   const [checklistAddInput, setChecklistAddInput] = useState('');
   const [deadlineInput, setDeadlineInput] = useState('');
@@ -592,6 +596,22 @@ export function TaskEditorModal({
   const savingRef = useRef(false);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
+  const titleInputId = useId();
+  const bucketSelectId = useId();
+  const raritySelectId = useId();
+  const valueRangeId = useId();
+  const projectSelectId = useId();
+  const newProjectTitleInputId = useId();
+  const newProjectDescriptionInputId = useId();
+  const periodicitySelectId = useId();
+  const quotaCountInputId = useId();
+  const quotaPeriodSelectId = useId();
+  const checklistAddInputId = useId();
+  const deadlineInputId = useId();
+  const progressEnabledInputId = useId();
+  const skillsInputId = useId();
+  const commentInputId = useId();
+  const completionRewardInputId = useId();
   const portalThemeClassName = getPortalThemeClassName();
 
   useEffect(() => {
@@ -611,6 +631,7 @@ export function TaskEditorModal({
         Math.min(10, Math.max(1, typeof activeTask.xpOverride === 'number' ? activeTask.xpOverride : 5))
       );
       setComment(activeTask.comment ?? '');
+      setCompletionReward(activeTask.completionReward ?? '');
       const sortedChecklist = Array.isArray(activeTask.checklist)
         ? [...activeTask.checklist].sort((left, right) => left.order - right.order)
         : [];
@@ -638,10 +659,11 @@ export function TaskEditorModal({
       setSaving(false);
       setActiveChip(() => {
         if (Array.isArray(activeTask.checklist) && activeTask.checklist.length > 0) return 'checklist';
-        if (activeTask.deadline || activeTask.reminder) return 'deadline';
+        if (activeTask.deadline) return 'deadline';
         if (activeTask.progressEnabled) return 'progress';
         if (activeTask.skillTags?.length) return 'skills';
         if (activeTask.comment?.trim()) return 'comment';
+        if (activeTask.completionReward?.trim()) return 'reward';
         if (!contextProject && activeTask.projectId) return 'project';
         if (
           activeTask.periodicity !== 'one-time' ||
@@ -664,6 +686,7 @@ export function TaskEditorModal({
     setQuotaPer('week');
     setValue(5);
     setComment('');
+    setCompletionReward('');
     setChecklistDraft([]);
     setChecklistAddInput('');
     setDeadlineInput('');
@@ -770,6 +793,7 @@ export function TaskEditorModal({
     try {
       const xpOverride = Math.min(10, Math.max(1, value));
       const commentValue = comment.trim();
+      const completionRewardValue = completionReward.trim();
       const pendingChecklist = parseChecklistInput(checklistAddInput);
       const normalizedChecklist = normalizeChecklistDraft([
         ...checklistDraft,
@@ -811,6 +835,7 @@ export function TaskEditorModal({
           reminder,
           projectId,
           comment: commentValue ? commentValue : undefined,
+          completionReward: completionRewardValue ? completionRewardValue : undefined,
           checklist: normalizedChecklist.length ? normalizedChecklist : undefined,
           skillTags: skillTags.length ? skillTags : undefined,
           allowedWeekdays: normalizedAllowedWeekdays,
@@ -829,6 +854,7 @@ export function TaskEditorModal({
           reminder,
           projectId,
           comment: commentValue ? commentValue : undefined,
+          completionReward: completionRewardValue ? completionRewardValue : undefined,
           checklist: normalizedChecklist.length ? normalizedChecklist : undefined,
           skillTags: skillTags.length ? skillTags : undefined,
           allowedWeekdays: normalizedAllowedWeekdays,
@@ -870,11 +896,11 @@ export function TaskEditorModal({
       : projectSelection.length > 0;
   const checklistFilled =
     checklistDraft.length > 0 || checklistAddInput.trim().length > 0;
-  const deadlineFilled =
-    deadlineInput.trim().length > 0 || reminderInput.trim().length > 0;
+  const deadlineFilled = deadlineInput.trim().length > 0;
   const progressFilled = progressEnabled;
   const skillsFilled = skillTagCount > 0;
   const commentFilled = comment.trim().length > 0;
+  const rewardFilled = completionReward.trim().length > 0;
 
   const editorChips: Array<{
     id: EditorChip;
@@ -902,6 +928,12 @@ export function TaskEditorModal({
       filled: commentFilled
     },
     {
+      id: 'reward',
+      label: copy.chipLabels.reward,
+      summary: rewardFilled ? completionReward.trim() : copy.no,
+      filled: rewardFilled
+    },
+    {
       id: 'repeat',
       label: copy.chipLabels.repeat,
       summary: repeatFilled ? copy.periodicityLabels[effectivePeriodicity] : copy.periodicityLabels['one-time'],
@@ -916,7 +948,7 @@ export function TaskEditorModal({
     {
       id: 'deadline',
       label: copy.chipLabels.deadline,
-      summary: deadlineInput ? copy.yes : reminderInput.trim() ? copy.remind : copy.no,
+      summary: deadlineInput ? copy.yes : copy.no,
       filled: deadlineFilled
     },
     {
@@ -939,8 +971,9 @@ export function TaskEditorModal({
         return contextProject ? null : (
           <div className="space-y-3">
             <div>
-              <label className="block text-sm tm-label mb-1">{copy.chipLabels.project}</label>
+              <label className="block text-sm tm-label mb-1" htmlFor={projectSelectId}>{copy.chipLabels.project}</label>
               <select
+                id={projectSelectId}
                 value={projectSelection}
                 onChange={(event) => setProjectSelection(event.target.value)}
                 className="tm-select"
@@ -958,8 +991,9 @@ export function TaskEditorModal({
             {projectSelection === NEW_PROJECT_OPTION_VALUE ? (
               <div className="tm-editor-subpanel space-y-3">
                 <div>
-                  <label className="block text-xs tm-label mb-1">{copy.projectTitle}</label>
+                  <label className="block text-xs tm-label mb-1" htmlFor={newProjectTitleInputId}>{copy.projectTitle}</label>
                   <input
+                    id={newProjectTitleInputId}
                     value={newProjectTitle}
                     onChange={(event) => setNewProjectTitle(event.target.value)}
                     className="tm-input"
@@ -968,8 +1002,9 @@ export function TaskEditorModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs tm-label mb-1">{copy.projectDescription}</label>
+                  <label className="block text-xs tm-label mb-1" htmlFor={newProjectDescriptionInputId}>{copy.projectDescription}</label>
                   <textarea
+                    id={newProjectDescriptionInputId}
                     value={newProjectDescription}
                     onChange={(event) => setNewProjectDescription(event.target.value)}
                     className="tm-input"
@@ -987,8 +1022,9 @@ export function TaskEditorModal({
           <div className="space-y-3">
             <div className="tm-editor-repeat-grid">
               <div className="sm:col-span-1">
-                <label className="block text-sm tm-label mb-1">{copy.periodicity}</label>
+                <label className="block text-sm tm-label mb-1" htmlFor={periodicitySelectId}>{copy.periodicity}</label>
                 <select
+                  id={periodicitySelectId}
                   value={periodicity}
                   onChange={(event) => setPeriodicity(event.target.value as Periodicity)}
                   className="tm-select"
@@ -1002,8 +1038,9 @@ export function TaskEditorModal({
                 </select>
               </div>
               <div>
-                <label className="block text-sm tm-label mb-1">{copy.quota}</label>
+                <label className="block text-sm tm-label mb-1" htmlFor={quotaCountInputId}>{copy.quota}</label>
                 <input
+                  id={quotaCountInputId}
                   type="number"
                   min={1}
                   step={1}
@@ -1015,8 +1052,9 @@ export function TaskEditorModal({
                 />
               </div>
               <div>
-                <label className="block text-sm tm-label mb-1">{copy.quotaPeriod}</label>
+                <label className="block text-sm tm-label mb-1" htmlFor={quotaPeriodSelectId}>{copy.quotaPeriod}</label>
                 <select
+                  id={quotaPeriodSelectId}
                   value={quotaPer}
                   onChange={(event) => setQuotaPer(event.target.value as 'week' | 'month')}
                   className="tm-select"
@@ -1074,10 +1112,11 @@ export function TaskEditorModal({
               <p className="text-xs text-amber-200/70">{copy.noChecklistItems}</p>
             )}
             <div className="space-y-2">
-              <label className="block text-xs tm-label">
+              <label className="block text-xs tm-label" htmlFor={checklistAddInputId}>
                 {copy.checklistNewItems}
               </label>
               <textarea
+                id={checklistAddInputId}
                 value={checklistAddInput}
                 onChange={(event) => setChecklistAddInput(event.target.value)}
                 className="tm-input"
@@ -1102,8 +1141,9 @@ export function TaskEditorModal({
         return (
           <div className="tm-editor-deadline-grid">
             <div>
-              <label className="block text-sm tm-label mb-1">{copy.deadline}</label>
+              <label className="block text-sm tm-label mb-1" htmlFor={deadlineInputId}>{copy.deadline}</label>
               <input
+                id={deadlineInputId}
                 type="datetime-local"
                 value={deadlineInput}
                 onChange={(event) => setDeadlineInput(event.target.value)}
@@ -1111,29 +1151,14 @@ export function TaskEditorModal({
                 disabled={saving}
               />
             </div>
-            <div>
-              <label className="block text-sm tm-label mb-1">{copy.reminderMinutes}</label>
-              <input
-                type="number"
-                min={0}
-                step={5}
-                value={reminderInput}
-                onChange={(event) => setReminderInput(event.target.value)}
-                className="tm-input"
-                placeholder={copy.reminderPlaceholder}
-                disabled={saving}
-              />
-            </div>
-            <p className="tm-editor-hint text-xs text-amber-200/70">
-              {copy.reminderHint}
-            </p>
           </div>
         );
       case 'progress':
         return (
           <div className="space-y-3">
-            <label className="flex items-center gap-2 text-sm tm-label">
+            <label className="flex items-center gap-2 text-sm tm-label" htmlFor={progressEnabledInputId}>
               <input
+                id={progressEnabledInputId}
                 type="checkbox"
                 checked={progressEnabled}
                 onChange={(event) => setProgressEnabled(event.target.checked)}
@@ -1163,13 +1188,29 @@ export function TaskEditorModal({
             label={copy.skills}
             hint={copy.commaSeparated}
             placeholder={copy.skillsPlaceholder}
+            inputId={skillsInputId}
           />
+        );
+      case 'reward':
+        return (
+          <div>
+            <label className="block text-sm tm-label mb-1" htmlFor={completionRewardInputId}>{copy.personalReward}</label>
+            <input
+              id={completionRewardInputId}
+              value={completionReward}
+              onChange={(event) => setCompletionReward(event.target.value)}
+              className="tm-input"
+              placeholder={copy.personalRewardPlaceholder}
+              disabled={saving}
+            />
+          </div>
         );
       case 'comment':
         return (
           <div>
-            <label className="block text-sm tm-label mb-1">{copy.comment}</label>
+            <label className="block text-sm tm-label mb-1" htmlFor={commentInputId}>{copy.comment}</label>
             <textarea
+              id={commentInputId}
               value={comment}
               onChange={(event) => setComment(event.target.value)}
               className="tm-input"
@@ -1200,8 +1241,9 @@ export function TaskEditorModal({
         </div>
         <div className="tm-editor-body overflow-y-auto pr-1 flex-1 min-h-0">
           <div className="tm-editor-core">
-            <label className="block text-sm tm-label mb-1">{copy.titleLabel}</label>
+            <label className="block text-sm tm-label mb-1" htmlFor={titleInputId}>{copy.titleLabel}</label>
             <input
+              id={titleInputId}
               value={title}
               onChange={(event) => setTitle(event.target.value.slice(0, MAX_TASK_TITLE_LENGTH))}
               className="tm-input"
@@ -1213,8 +1255,9 @@ export function TaskEditorModal({
 
           <div className="tm-editor-core-grid">
             <div>
-              <label className="block text-sm tm-label mb-1">{copy.queue}</label>
+              <label className="block text-sm tm-label mb-1" htmlFor={bucketSelectId}>{copy.queue}</label>
               <select
+                id={bucketSelectId}
                 value={bucket}
                 onChange={(event) => setBucket(event.target.value as TaskBucket)}
                 className="tm-select"
@@ -1228,8 +1271,9 @@ export function TaskEditorModal({
               </select>
             </div>
             <div>
-              <label className="block text-sm tm-label mb-1">{copy.rarity}</label>
+              <label className="block text-sm tm-label mb-1" htmlFor={raritySelectId}>{copy.rarity}</label>
               <select
+                id={raritySelectId}
                 value={rarity}
                 onChange={(event) => setRarity(event.target.value as Rarity)}
                 className="tm-select"
@@ -1242,9 +1286,10 @@ export function TaskEditorModal({
               </select>
             </div>
             <div className="tm-editor-value-control">
-              <label className="block text-sm tm-label">{copy.value}</label>
+              <label className="block text-sm tm-label" htmlFor={valueRangeId}>{copy.value}</label>
               <span className="text-sm text-amber-100">{value}</span>
               <input
+                id={valueRangeId}
                 type="range"
                 min={1}
                 max={10}

@@ -1520,9 +1520,9 @@ export function SettingsPage({
                   <div className="space-y-1.5">
                     {planPreview.tasks.map((task) => {
                       const isSelected = selectedTaskIds.has(task.id);
-                      const projectUnavailable =
-                        Boolean(task.projectClientId) && !selectedProjectIds.has(task.projectClientId);
-                      const hasProjectConflict = isSelected && projectUnavailable;
+                      const projectUnavailable = task.projectClientId
+                        ? !selectedProjectIds.has(task.projectClientId)
+                        : false;
                       const notePreview = getPlanPreviewNote(task.note);
                       return (
                         <label

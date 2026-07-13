@@ -19,6 +19,7 @@ import { createProject, listProjects } from './projectsService';
 import { createTask, listTasks } from './tasksService';
 import {
   applyPlanImportSelection,
+  buildPlanExportPayload,
   buildDefaultPlanImportSelection,
   formatDeadlineAsPlanDate,
   isPlanDateString,
@@ -119,6 +120,66 @@ describe('planTransferService', () => {
     });
   });
 
+  it('carries completionReward through plan export and import', async () => {
+    listTasksMock.mockResolvedValue([
+      {
+        id: 'task-a',
+        title: 'Sweep the room',
+        bucket: 'today',
+        deadline: undefined,
+        periodicity: 'one-time',
+        comment: 'Room floor',
+        completionReward: 'Watch a cartoon',
+        rarity: 'common',
+        xpOverride: 5,
+        archived: false,
+        createdAt: '2026-04-01T00:00:00.000Z',
+        updatedAt: '2026-04-01T00:00:00.000Z'
+      }
+    ]);
+
+    const exported = await buildPlanExportPayload();
+
+    expect(exported.tasks[0]).toMatchObject({
+      title: 'Sweep the room',
+      note: 'Room floor',
+      completionReward: 'Watch a cartoon'
+    });
+
+    listTasksMock.mockResolvedValue([]);
+
+    const preview = await preparePlanImportPreview({
+      schemaVersion: 1,
+      createProjects: [],
+      createTasks: [
+        {
+          title: 'Sweep the room',
+          bucket: 'today',
+          dueDate: null,
+          periodicity: 'one-time',
+          note: 'Room floor',
+          completionReward: ' Watch a cartoon ',
+          rarity: 'common',
+          value: 5
+        }
+      ]
+    });
+
+    expect(preview.payload.createTasks[0].completionReward).toBe('Watch a cartoon');
+    expect(preview.tasks[0].completionReward).toBe('Watch a cartoon');
+
+    await applyPlanImportSelection(preview, {
+      projectClientIds: [],
+      taskIds: ['task:0']
+    });
+
+    expect(createTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        completionReward: 'Watch a cartoon'
+      })
+    );
+  });
+
   it('normalizes none periodicity to one-time', () => {
     const payload = validatePlanImportPayload({
       schemaVersion: 1,
@@ -138,6 +199,50 @@ describe('planTransferService', () => {
     expect(payload.createTasks[0].periodicity).toBe('one-time');
   });
 
+
+  it.each(['__proto__', 'constructor', 'toString'])(
+    'rejects inherited periodicity alias %s',
+    (periodicity) => {
+      expect(() =>
+        validatePlanImportPayload({
+          schemaVersion: 1,
+          createProjects: [],
+          createTasks: [
+            {
+              title: 'Task B',
+              bucket: 'today',
+              dueDate: null,
+              periodicity,
+              rarity: 'common',
+              value: 2
+            }
+          ]
+        })
+      ).toThrow(/periodicity/i);
+    }
+  );
+
+  it.each([0.1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects unsafe or fractional task value %s',
+    (value) => {
+      expect(() =>
+        validatePlanImportPayload({
+          schemaVersion: 1,
+          createProjects: [],
+          createTasks: [
+            {
+              title: 'Task B',
+              bucket: 'today',
+              dueDate: null,
+              periodicity: 'one-time',
+              rarity: 'common',
+              value
+            }
+          ]
+        })
+      ).toThrow(/value/i);
+    }
+  );
   it('rejects invalid bucket values', () => {
     expect(() =>
       validatePlanImportPayload({
@@ -228,6 +333,7 @@ describe('planTransferService', () => {
         deadline: undefined,
         periodicity: 'one-time',
         comment: 'Same note',
+        completionReward: 'Watch a cartoon',
         rarity: 'common',
         xpOverride: 5,
         archived: false,
@@ -246,6 +352,7 @@ describe('planTransferService', () => {
           dueDate: null,
           periodicity: 'one-time',
           note: 'Same note',
+          completionReward: 'Watch a cartoon',
           rarity: 'common',
           value: 5
         }

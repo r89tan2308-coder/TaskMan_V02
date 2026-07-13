@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { listEvents } from '../db/repositories/ledgerRepo';
 import { LedgerEvent } from '../entities/ledger/types';
 import { Task } from '../entities/task/types';
@@ -9,6 +9,7 @@ import { listTasks } from '../services/tasksService';
 type AnalyticsMetric = 'xp' | 'tasks';
 type SeriesPoint = { date: Date; value: number };
 type PlotPoint = SeriesPoint & { safeValue: number; x: number; y: number };
+type ChartGranularity = 'day' | 'month';
 
 const pluralizeRu = (count: number, one: string, few: string, many: string) => {
   const abs = Math.abs(count);
@@ -44,6 +45,8 @@ const ANALYTICS_COPY = {
       year: (metric: string) => `${metric} · год`
     },
     loading: 'Загружаем аналитику...',
+    peak: 'Пик',
+    noData: 'Нет данных',
     topByValue: 'Топ по ценности',
     topCount: (count: number) => `Топ ${count}`,
     noTasks: 'Задач пока нет.',
@@ -74,6 +77,8 @@ const ANALYTICS_COPY = {
       year: (metric: string) => `${metric} · year`
     },
     loading: 'Loading analytics...',
+    peak: 'Peak',
+    noData: 'No data',
     topByValue: 'Top by value',
     topCount: (count: number) => `Top ${count}`,
     noTasks: 'No tasks yet.',
@@ -269,6 +274,7 @@ const formatTooltipDate = (date: Date) =>
   `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}`;
 const formatMonthLabel = (date: Date, dateLocale: string) =>
   date.toLocaleDateString(dateLocale, { month: 'short' });
+const formatMonthNumber = (date: Date) => pad2(date.getMonth() + 1);
 const formatMonthTooltip = (date: Date) =>
   `${pad2(date.getMonth() + 1)}.${date.getFullYear()}`;
 
@@ -280,6 +286,77 @@ const formatMetricValue = (value: number, metric: AnalyticsMetric, copy: Analyti
 const formatMetricTotal = (value: number, metric: AnalyticsMetric, copy: AnalyticsCopy) =>
   metric === 'xp' ? `+${formatAxisValue(value)} XP` : copy.taskCount(Math.round(value));
 
+const getPeakIndex = (series: SeriesPoint[]) => {
+  if (series.length === 0) return -1;
+  return series.reduce((bestIndex, point, index) => {
+    const bestValue = toSafeValue(series[bestIndex]?.value ?? 0);
+    return toSafeValue(point.value) > bestValue ? index : bestIndex;
+  }, 0);
+};
+
+const formatPointDate = (date: Date, granularity: ChartGranularity) =>
+  granularity === 'day' ? formatTooltipDate(date) : formatMonthTooltip(date);
+
+const buildPeakSummary = (
+  series: SeriesPoint[],
+  total: number,
+  granularity: ChartGranularity,
+  metric: AnalyticsMetric,
+  copy: AnalyticsCopy
+) => {
+  if (total <= 0) return copy.noData;
+  const peak = series[getPeakIndex(series)];
+  if (!peak) return copy.noData;
+  return `${copy.peak}: ${formatPointDate(peak.date, granularity)} · ${formatMetricValue(
+    toSafeValue(peak.value),
+    metric,
+    copy
+  )}`;
+};
+
+function LineChartHotspots({
+  points,
+  activeIndex,
+  onSelect,
+  metric,
+  copy,
+  granularity
+}: {
+  points: PlotPoint[];
+  activeIndex: number;
+  onSelect: (index: number) => void;
+  metric: AnalyticsMetric;
+  copy: AnalyticsCopy;
+  granularity: ChartGranularity;
+}) {
+  return (
+    <div
+      className="tm-line-chart-hotspots"
+      style={{ '--tm-chart-point-count': Math.max(1, points.length) } as CSSProperties}
+    >
+      {points.map((point, index) => {
+        const dateLabel = formatPointDate(point.date, granularity);
+        const valueLabel = formatMetricValue(point.safeValue, metric, copy);
+        return (
+          <button
+            key={`hotspot-${dateLabel}`}
+            type="button"
+            className={`tm-line-chart-hotspot${
+              index === activeIndex ? ' tm-line-chart-hotspot-active' : ''
+            }`}
+            style={{ left: `${point.x}%` }}
+            aria-label={`${dateLabel}: ${valueLabel}`}
+            aria-pressed={index === activeIndex}
+            onMouseEnter={() => onSelect(index)}
+            onFocus={() => onSelect(index)}
+            onClick={() => onSelect(index)}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 export function AnalyticsPage() {
   const { locale } = useLocale();
   const copy = ANALYTICS_COPY[locale];
@@ -287,6 +364,7 @@ export function AnalyticsPage() {
   const [events, setEvents] = useState<LedgerEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [metric, setMetric] = useState<AnalyticsMetric>('xp');
+  const [selectedWeeklyIndex, setSelectedWeeklyIndex] = useState(-1);
   const [selectedMonthlyIndex, setSelectedMonthlyIndex] = useState(-1);
   const [selectedQuarterIndex, setSelectedQuarterIndex] = useState(-1);
   const [selectedYearIndex, setSelectedYearIndex] = useState(-1);
@@ -419,6 +497,16 @@ export function AnalyticsPage() {
   );
 
   useEffect(() => {
+    if (!weeklySeries.length) {
+      setSelectedWeeklyIndex(-1);
+      return;
+    }
+    setSelectedWeeklyIndex((prev) =>
+      prev >= 0 && prev < weeklySeries.length ? prev : weeklySeries.length - 1
+    );
+  }, [weeklySeries.length]);
+
+  useEffect(() => {
     if (!monthlyPlotPoints.length) {
       setSelectedMonthlyIndex(-1);
       return;
@@ -448,6 +536,9 @@ export function AnalyticsPage() {
     );
   }, [yearPlotPoints.length]);
 
+  const weeklyActiveIndex = weeklySeries.length
+    ? Math.min(Math.max(selectedWeeklyIndex, 0), weeklySeries.length - 1)
+    : -1;
   const monthlyActiveIndex = monthlyPlotPoints.length
     ? Math.min(Math.max(selectedMonthlyIndex, 0), monthlyPlotPoints.length - 1)
     : -1;
@@ -458,9 +549,20 @@ export function AnalyticsPage() {
     ? Math.min(Math.max(selectedYearIndex, 0), yearPlotPoints.length - 1)
     : -1;
 
+  const weeklyActivePoint = weeklyActiveIndex >= 0 ? weeklySeries[weeklyActiveIndex] : null;
   const monthlyActivePoint = monthlyActiveIndex >= 0 ? monthlyPlotPoints[monthlyActiveIndex] : null;
   const quarterActivePoint = quarterActiveIndex >= 0 ? quarterPlotPoints[quarterActiveIndex] : null;
   const yearActivePoint = yearActiveIndex >= 0 ? yearPlotPoints[yearActiveIndex] : null;
+
+  const weeklyPeakIndex = weeklyTotal > 0 ? getPeakIndex(weeklySeries) : -1;
+  const monthlyPeakIndex = monthlyTotal > 0 ? getPeakIndex(monthlySeries) : -1;
+  const quarterPeakIndex = quarterTotal > 0 ? getPeakIndex(quarterSeries) : -1;
+  const yearPeakIndex = yearTotal > 0 ? getPeakIndex(yearSeries) : -1;
+
+  const weeklyPeakSummary = buildPeakSummary(weeklySeries, weeklyTotal, 'day', metric, copy);
+  const monthlyPeakSummary = buildPeakSummary(monthlySeries, monthlyTotal, 'day', metric, copy);
+  const quarterPeakSummary = buildPeakSummary(quarterSeries, quarterTotal, 'month', metric, copy);
+  const yearPeakSummary = buildPeakSummary(yearSeries, yearTotal, 'month', metric, copy);
 
   const topTasks = useMemo(
     () =>
@@ -512,9 +614,12 @@ export function AnalyticsPage() {
             <>
               <section className="tm-analytics-grid grid gap-4 md:grid-cols-2">
                 <div className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="tm-label">{copy.periods.week}</p>
-                    <p className="text-xs text-amber-200/80">
+                  <div className="tm-analytics-card-header">
+                    <div className="tm-analytics-card-heading">
+                      <p className="tm-label">{copy.periods.week}</p>
+                      <p className="tm-analytics-card-meta">{weeklyPeakSummary}</p>
+                    </div>
+                    <p className="tm-analytics-card-total">
                       {formatMetricTotal(weeklyTotal, metric, copy)}
                     </p>
                   </div>
@@ -531,35 +636,52 @@ export function AnalyticsPage() {
                         ))}
                       </div>
                     <div className="tm-chart">
-                      {weeklySeries.map((point) => {
+                      {weeklySeries.map((point, index) => {
                         const value = toSafeValue(point.value);
                         const height = weeklyAxis.max ? (value / weeklyAxis.max) * 100 : 0;
                         const clampedHeight = Math.min(100, Math.max(0, height));
                         const label = formatWeekday(point.date, copy.dateLocale);
                         const valueLabel = formatMetricValue(value, metric, copy);
                         return (
-                          <div
+                          <button
                             key={formatTooltipDate(point.date)}
-                            className="tm-chart-bar"
-                            tabIndex={0}
+                            type="button"
+                            className={`tm-chart-bar${
+                              index === weeklyActiveIndex ? ' tm-chart-bar-active' : ''
+                            }${index === weeklyPeakIndex ? ' tm-chart-bar-peak' : ''}`}
                             aria-label={`${formatTooltipDate(point.date)}: ${valueLabel}`}
+                            aria-pressed={index === weeklyActiveIndex}
+                            onMouseEnter={() => setSelectedWeeklyIndex(index)}
+                            onFocus={() => setSelectedWeeklyIndex(index)}
+                            onClick={() => setSelectedWeeklyIndex(index)}
                           >
                             <div className="tm-chart-track">
                               <div className="tm-chart-fill" style={{ height: `${clampedHeight}%` }} />
                             </div>
                             <span className="tm-chart-value">{valueLabel}</span>
                             <span className="tm-chart-label">{label}</span>
-                          </div>
+                          </button>
                         );
                       })}
                     </div>
                     </div>
                   </div>
+                  {weeklyActivePoint ? (
+                    <div className="tm-chart-selected tm-chart-selected-offset" role="status" aria-live="polite">
+                      <span>{formatTooltipDate(weeklyActivePoint.date)}</span>
+                      <strong>
+                        {formatMetricValue(toSafeValue(weeklyActivePoint.value), metric, copy)}
+                      </strong>
+                    </div>
+                  ) : null}
                 </div>
                 <div className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="tm-label">{copy.periods.month}</p>
-                    <p className="text-xs text-amber-200/80">
+                  <div className="tm-analytics-card-header">
+                    <div className="tm-analytics-card-heading">
+                      <p className="tm-label">{copy.periods.month}</p>
+                      <p className="tm-analytics-card-meta">{monthlyPeakSummary}</p>
+                    </div>
+                    <p className="tm-analytics-card-total">
                       {formatMetricTotal(monthlyTotal, metric, copy)}
                     </p>
                   </div>
@@ -569,7 +691,11 @@ export function AnalyticsPage() {
                         <span key={`month-axis-${tick}`}>{formatAxisValue(tick)}</span>
                       ))}
                     </div>
-                    <div className="tm-line-chart" aria-label={copy.chartAria.month(metricTitle)}>
+                    <div
+                      className="tm-line-chart"
+                      role="group"
+                      aria-label={copy.chartAria.month(metricTitle)}
+                    >
                       <div className="tm-chart-grid" aria-hidden="true">
                         {monthlyAxis.ticks.map((tick) => (
                           <span key={`month-grid-${tick}`} className="tm-chart-grid-line" />
@@ -603,34 +729,24 @@ export function AnalyticsPage() {
                               <circle
                                 cx={point.x}
                                 cy={point.y}
-                                r={2.8}
-                                className="tm-line-chart-hit"
-                                role="button"
-                                tabIndex={0}
-                                aria-label={`${formatTooltipDate(point.date)}: ${valueLabel}`}
-                                onMouseEnter={() => setSelectedMonthlyIndex(index)}
-                                onFocus={() => setSelectedMonthlyIndex(index)}
-                                onClick={() => setSelectedMonthlyIndex(index)}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter' || event.key === ' ') {
-                                    event.preventDefault();
-                                    setSelectedMonthlyIndex(index);
-                                  }
-                                }}
-                              />
-                              <circle
-                                cx={point.x}
-                                cy={point.y}
                                 r={index === monthlyActiveIndex ? 1.55 : 1.05}
                                 className={`tm-line-chart-dot${
                                   index === monthlyActiveIndex ? ' tm-line-chart-dot-active' : ''
-                                }`}
+                                }${index === monthlyPeakIndex ? ' tm-line-chart-dot-peak' : ''}`}
                               />
                               <title>{`${formatTooltipDate(point.date)}: ${valueLabel}`}</title>
                             </g>
                           );
                         })}
                       </svg>
+                      <LineChartHotspots
+                        points={monthlyPlotPoints}
+                        activeIndex={monthlyActiveIndex}
+                        onSelect={setSelectedMonthlyIndex}
+                        metric={metric}
+                        copy={copy}
+                        granularity="day"
+                      />
                     </div>
                     {monthlyActivePoint ? (
                       <div className="tm-line-chart-selected" role="status" aria-live="polite">
@@ -663,9 +779,12 @@ export function AnalyticsPage() {
               </section>
               <section className="tm-analytics-grid grid gap-4 md:grid-cols-2">
                 <div className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="tm-label">{copy.periods.quarter}</p>
-                    <p className="text-xs text-amber-200/80">
+                  <div className="tm-analytics-card-header">
+                    <div className="tm-analytics-card-heading">
+                      <p className="tm-label">{copy.periods.quarter}</p>
+                      <p className="tm-analytics-card-meta">{quarterPeakSummary}</p>
+                    </div>
+                    <p className="tm-analytics-card-total">
                       {formatMetricTotal(quarterTotal, metric, copy)}
                     </p>
                   </div>
@@ -675,7 +794,11 @@ export function AnalyticsPage() {
                         <span key={`quarter-axis-${tick}`}>{formatAxisValue(tick)}</span>
                       ))}
                     </div>
-                    <div className="tm-line-chart" aria-label={copy.chartAria.quarter(metricTitle)}>
+                    <div
+                      className="tm-line-chart"
+                      role="group"
+                      aria-label={copy.chartAria.quarter(metricTitle)}
+                    >
                       <div className="tm-chart-grid" aria-hidden="true">
                         {quarterAxis.ticks.map((tick) => (
                           <span key={`quarter-grid-${tick}`} className="tm-chart-grid-line" />
@@ -709,34 +832,24 @@ export function AnalyticsPage() {
                               <circle
                                 cx={point.x}
                                 cy={point.y}
-                                r={2.8}
-                                className="tm-line-chart-hit"
-                                role="button"
-                                tabIndex={0}
-                                aria-label={`${formatMonthTooltip(point.date)}: ${valueLabel}`}
-                                onMouseEnter={() => setSelectedQuarterIndex(index)}
-                                onFocus={() => setSelectedQuarterIndex(index)}
-                                onClick={() => setSelectedQuarterIndex(index)}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter' || event.key === ' ') {
-                                    event.preventDefault();
-                                    setSelectedQuarterIndex(index);
-                                  }
-                                }}
-                              />
-                              <circle
-                                cx={point.x}
-                                cy={point.y}
                                 r={index === quarterActiveIndex ? 1.55 : 1.05}
                                 className={`tm-line-chart-dot${
                                   index === quarterActiveIndex ? ' tm-line-chart-dot-active' : ''
-                                }`}
+                                }${index === quarterPeakIndex ? ' tm-line-chart-dot-peak' : ''}`}
                               />
                               <title>{`${formatMonthTooltip(point.date)}: ${valueLabel}`}</title>
                             </g>
                           );
                         })}
                       </svg>
+                      <LineChartHotspots
+                        points={quarterPlotPoints}
+                        activeIndex={quarterActiveIndex}
+                        onSelect={setSelectedQuarterIndex}
+                        metric={metric}
+                        copy={copy}
+                        granularity="month"
+                      />
                     </div>
                     {quarterActivePoint ? (
                       <div className="tm-line-chart-selected" role="status" aria-live="polite">
@@ -765,9 +878,12 @@ export function AnalyticsPage() {
                   </div>
                 </div>
                 <div className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="tm-label">{copy.periods.year}</p>
-                    <p className="text-xs text-amber-200/80">
+                  <div className="tm-analytics-card-header">
+                    <div className="tm-analytics-card-heading">
+                      <p className="tm-label">{copy.periods.year}</p>
+                      <p className="tm-analytics-card-meta">{yearPeakSummary}</p>
+                    </div>
+                    <p className="tm-analytics-card-total">
                       {formatMetricTotal(yearTotal, metric, copy)}
                     </p>
                   </div>
@@ -777,7 +893,11 @@ export function AnalyticsPage() {
                         <span key={`year-axis-${tick}`}>{formatAxisValue(tick)}</span>
                       ))}
                     </div>
-                    <div className="tm-line-chart" aria-label={copy.chartAria.year(metricTitle)}>
+                    <div
+                      className="tm-line-chart"
+                      role="group"
+                      aria-label={copy.chartAria.year(metricTitle)}
+                    >
                       <div className="tm-chart-grid" aria-hidden="true">
                         {yearAxis.ticks.map((tick) => (
                           <span key={`year-grid-${tick}`} className="tm-chart-grid-line" />
@@ -811,34 +931,24 @@ export function AnalyticsPage() {
                               <circle
                                 cx={point.x}
                                 cy={point.y}
-                                r={2.8}
-                                className="tm-line-chart-hit"
-                                role="button"
-                                tabIndex={0}
-                                aria-label={`${formatMonthTooltip(point.date)}: ${valueLabel}`}
-                                onMouseEnter={() => setSelectedYearIndex(index)}
-                                onFocus={() => setSelectedYearIndex(index)}
-                                onClick={() => setSelectedYearIndex(index)}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter' || event.key === ' ') {
-                                    event.preventDefault();
-                                    setSelectedYearIndex(index);
-                                  }
-                                }}
-                              />
-                              <circle
-                                cx={point.x}
-                                cy={point.y}
                                 r={index === yearActiveIndex ? 1.55 : 1.05}
                                 className={`tm-line-chart-dot${
                                   index === yearActiveIndex ? ' tm-line-chart-dot-active' : ''
-                                }`}
+                                }${index === yearPeakIndex ? ' tm-line-chart-dot-peak' : ''}`}
                               />
                               <title>{`${formatMonthTooltip(point.date)}: ${valueLabel}`}</title>
                             </g>
                           );
                         })}
                       </svg>
+                      <LineChartHotspots
+                        points={yearPlotPoints}
+                        activeIndex={yearActiveIndex}
+                        onSelect={setSelectedYearIndex}
+                        metric={metric}
+                        copy={copy}
+                        granularity="month"
+                      />
                     </div>
                     {yearActivePoint ? (
                       <div className="tm-line-chart-selected" role="status" aria-live="polite">
@@ -851,7 +961,7 @@ export function AnalyticsPage() {
                         const value = toSafeValue(point.value);
                         const showLabel =
                           yearSeries.length <= 6 ||
-                          index % 2 === 0 ||
+                          index % 3 === 0 ||
                           index === yearSeries.length - 1;
                         return (
                           <span
@@ -863,7 +973,7 @@ export function AnalyticsPage() {
                               copy
                             )}`}
                           >
-                            {showLabel ? formatMonthLabel(point.date, copy.dateLocale) : ''}
+                            {showLabel ? formatMonthNumber(point.date) : ''}
                           </span>
                         );
                       })}

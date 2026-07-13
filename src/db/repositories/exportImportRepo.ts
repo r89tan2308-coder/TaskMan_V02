@@ -11,6 +11,11 @@ import type { Reward } from '../../entities/reward/types';
 import type { DailyLogEntry } from '../../entities/dailyLog/types';
 import type { LedgerEvent, LedgerEventKind } from '../../entities/ledger/types';
 import type { ExportMetadata, ImportPayload } from '../../entities/app/types';
+import { suggestTaskBucket } from '../../entities/task/buckets';
+import {
+  isUnsafeAppMetaKey,
+  validateKnownAppMetaValue
+} from './backupAppMetaValidation';
 import { scheduleAppBadgeRefresh } from '../../services/appBadgeService';
 
 export interface ExportBundle {
@@ -57,21 +62,26 @@ const requireRecord = (value: unknown, path: string): Record<string, unknown> =>
   if (isRecord(value)) {
     return value;
   }
-  fail(`${path} must be an object.`);
+  return fail(`${path} must be an object.`);
 };
 
 const requireArray = (value: unknown, path: string): unknown[] => {
   if (Array.isArray(value)) {
     return value;
   }
-  fail(`${path} must be an array.`);
+  return fail(`${path} must be an array.`);
+};
+
+const requireOptionalArray = (value: unknown, path: string): unknown[] => {
+  if (value === undefined) return [];
+  return requireArray(value, path);
 };
 
 const requireString = (value: unknown, path: string): string => {
   if (typeof value === 'string') {
     return value;
   }
-  fail(`${path} must be a string.`);
+  return fail(`${path} must be a string.`);
 };
 
 const requireNonEmptyString = (value: unknown, path: string): string => {
@@ -96,19 +106,42 @@ const requireBoolean = (value: unknown, path: string): boolean => {
   if (typeof value === 'boolean') {
     return value;
   }
-  fail(`${path} must be a boolean.`);
+  return fail(`${path} must be a boolean.`);
 };
 
 const requireFiniteNumber = (value: unknown, path: string): number => {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value;
   }
-  fail(`${path} must be a finite number.`);
+  return fail(`${path} must be a finite number.`);
 };
 
 const requireOptionalFiniteNumber = (value: unknown, path: string): number | undefined => {
   if (value === undefined) return undefined;
   return requireFiniteNumber(value, path);
+};
+
+const requireSafeInteger = (
+  value: unknown,
+  path: string,
+  minimum = Number.MIN_SAFE_INTEGER,
+  maximum = Number.MAX_SAFE_INTEGER
+): number => {
+  const parsed = requireFiniteNumber(value, path);
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
+    fail(`${path} must be a safe integer between ${minimum} and ${maximum}.`);
+  }
+  return parsed;
+};
+
+const requireOptionalSafeInteger = (
+  value: unknown,
+  path: string,
+  minimum = Number.MIN_SAFE_INTEGER,
+  maximum = Number.MAX_SAFE_INTEGER
+): number | undefined => {
+  if (value === undefined) return undefined;
+  return requireSafeInteger(value, path, minimum, maximum);
 };
 
 const isValidDateString = (value: string) => Number.isFinite(Date.parse(value));
@@ -172,6 +205,33 @@ const validateMetadata = (value: unknown): ExportMetadata => {
   return meta as unknown as ExportMetadata;
 };
 
+const looksLikePlanImportPayload = (value: Record<string, unknown>) => {
+  if (Array.isArray(value.createProjects) || Array.isArray(value.createTasks)) {
+    return true;
+  }
+  return (
+    Array.isArray(value.projects) &&
+    Array.isArray(value.tasks) &&
+    !Array.isArray(value.rewards) &&
+    !Array.isArray(value.ledgerEvents)
+  );
+};
+
+const validateBackupMetadata = (
+  root: Record<string, unknown>,
+  _dataRoot: Record<string, unknown>
+): ExportMetadata => {
+  if (root.meta !== undefined) {
+    return validateMetadata(root.meta);
+  }
+
+  if (looksLikePlanImportPayload(root)) {
+    fail('this looks like a plan export. Use "Загрузить план" instead of backup restore.');
+  }
+
+  return fail('meta must be an object.');
+};
+
 const validateChecklist = (value: unknown, path: string) => {
   const checklist = requireArray(value, path);
   for (const [index, itemValue] of checklist.entries()) {
@@ -179,7 +239,7 @@ const validateChecklist = (value: unknown, path: string) => {
     requireNonEmptyString(item.id, `${path}[${index}].id`);
     requireString(item.text, `${path}[${index}].text`);
     requireBoolean(item.done, `${path}[${index}].done`);
-    requireFiniteNumber(item.order, `${path}[${index}].order`);
+    requireSafeInteger(item.order, `${path}[${index}].order`, 0);
   }
 };
 
@@ -187,13 +247,23 @@ const validateTask = (value: unknown, index: number): Task => {
   const path = `tasks[${index}]`;
   const task = requireRecord(value, path);
   requireNonEmptyString(task.id, `${path}.id`);
-  requireString(task.title, `${path}.title`);
-  requireEnum(task.bucket, TASK_BUCKETS, `${path}.bucket`);
-  requireEnum(task.rarity, RARITIES, `${path}.rarity`);
-  requireEnum(task.periodicity, PERIODICITIES, `${path}.periodicity`);
-  requireDateString(task.createdAt, `${path}.createdAt`);
-  requireDateString(task.updatedAt, `${path}.updatedAt`);
+  requireNonEmptyString(task.title, `${path}.title`);
+  const rarity = requireEnum(task.rarity, RARITIES, `${path}.rarity`);
+  const periodicity = requireEnum(task.periodicity, PERIODICITIES, `${path}.periodicity`);
+  const createdAt = requireDateString(task.createdAt, `${path}.createdAt`);
+  const updatedAt = requireDateString(task.updatedAt, `${path}.updatedAt`);
+  const bucket =
+    task.bucket === undefined
+      ? suggestTaskBucket({
+          deadline: typeof task.deadline === 'string' ? task.deadline : undefined,
+          periodicity,
+          createdAt,
+          updatedAt,
+          rarity
+        })
+      : requireEnum(task.bucket, TASK_BUCKETS, `${path}.bucket`);
   requireOptionalString(task.comment, `${path}.comment`);
+  requireOptionalString(task.completionReward, `${path}.completionReward`);
 
   if (task.projectId !== undefined && task.projectId !== null) {
     requireNonEmptyString(task.projectId, `${path}.projectId`);
@@ -208,7 +278,7 @@ const validateTask = (value: unknown, index: number): Task => {
   }
   if (task.quota !== undefined) {
     const quota = requireRecord(task.quota, `${path}.quota`);
-    requireFiniteNumber(quota.count, `${path}.quota.count`);
+    requireSafeInteger(quota.count, `${path}.quota.count`, 1);
     requireEnum(quota.per, new Set(['week', 'month']), `${path}.quota.per`);
   }
   if (task.allowedWeekdays !== undefined) {
@@ -223,36 +293,43 @@ const validateTask = (value: unknown, index: number): Task => {
   }
   requireOptionalDateString(task.deadline, `${path}.deadline`);
   if (task.reminder !== undefined) {
+    if (task.deadline === undefined) {
+      fail(`${path}.reminder requires ${path}.deadline.`);
+    }
     const reminder = requireRecord(task.reminder, `${path}.reminder`);
-    requireFiniteNumber(reminder.offsetMinutes, `${path}.reminder.offsetMinutes`);
+    requireSafeInteger(reminder.offsetMinutes, `${path}.reminder.offsetMinutes`, 0);
   }
-  requireOptionalFiniteNumber(task.xpOverride, `${path}.xpOverride`);
+  requireOptionalSafeInteger(task.xpOverride, `${path}.xpOverride`, 1);
   if (task.progressEnabled !== undefined) {
     requireBoolean(task.progressEnabled, `${path}.progressEnabled`);
   }
   if (task.progressValue !== undefined) {
-    const progressValue = requireFiniteNumber(task.progressValue, `${path}.progressValue`);
-    if (progressValue < 0 || progressValue > 100) {
-      fail(`${path}.progressValue must be between 0 and 100.`);
-    }
+    requireSafeInteger(task.progressValue, `${path}.progressValue`, 0, 100);
   }
   requireOptionalFiniteNumber(task.sortOrder, `${path}.sortOrder`);
   if (task.archived !== undefined) {
     requireBoolean(task.archived, `${path}.archived`);
   }
-  return task as unknown as Task;
+  return {
+    ...task,
+    bucket,
+    rarity,
+    periodicity,
+    createdAt,
+    updatedAt
+  } as unknown as Task;
 };
 
 const validateProject = (value: unknown, index: number): Project => {
   const path = `projects[${index}]`;
   const project = requireRecord(value, path);
   requireNonEmptyString(project.id, `${path}.id`);
-  requireString(project.title, `${path}.title`);
+  requireNonEmptyString(project.title, `${path}.title`);
   requireOptionalString(project.description, `${path}.description`);
   requireEnum(project.status, PROJECT_STATUSES, `${path}.status`);
   requireDateString(project.createdAt, `${path}.createdAt`);
   requireOptionalDateString(project.completedAt, `${path}.completedAt`);
-  requireOptionalFiniteNumber(project.completionBonusXp, `${path}.completionBonusXp`);
+  requireOptionalSafeInteger(project.completionBonusXp, `${path}.completionBonusXp`, 1);
   requireOptionalDateString(project.completionBonusAwardedAt, `${path}.completionBonusAwardedAt`);
   requireOptionalNonEmptyString(project.completionBonusEventId, `${path}.completionBonusEventId`);
   return project as unknown as Project;
@@ -262,10 +339,10 @@ const validateReward = (value: unknown, index: number): Reward => {
   const path = `rewards[${index}]`;
   const reward = requireRecord(value, path);
   requireNonEmptyString(reward.id, `${path}.id`);
-  requireString(reward.name, `${path}.name`);
-  requireFiniteNumber(reward.cost, `${path}.cost`);
+  requireNonEmptyString(reward.name, `${path}.name`);
+  requireSafeInteger(reward.cost, `${path}.cost`, 1);
   requireBoolean(reward.repeatable, `${path}.repeatable`);
-  requireOptionalFiniteNumber(reward.cooldownHours, `${path}.cooldownHours`);
+  requireOptionalSafeInteger(reward.cooldownHours, `${path}.cooldownHours`, 1);
   requireDateString(reward.createdAt, `${path}.createdAt`);
   requireDateString(reward.updatedAt, `${path}.updatedAt`);
   return reward as unknown as Reward;
@@ -278,9 +355,12 @@ const validateDailyLogEntry = (value: unknown, index: number): DailyLogEntry => 
   requireNonEmptyString(entry.taskId, `${path}.taskId`);
   requireDateOnlyString(entry.date, `${path}.date`);
   requireDateString(entry.loggedAt, `${path}.loggedAt`);
-  requireFiniteNumber(entry.deltaXp, `${path}.deltaXp`);
+  const deltaXp = requireSafeInteger(entry.deltaXp, `${path}.deltaXp`);
   requireOptionalString(entry.note, `${path}.note`);
-  return entry as unknown as DailyLogEntry;
+  return {
+    ...entry,
+    deltaXp
+  } as unknown as DailyLogEntry;
 };
 
 const validateLedgerEvent = (value: unknown, index: number): LedgerEvent => {
@@ -294,7 +374,7 @@ const validateLedgerEvent = (value: unknown, index: number): LedgerEvent => {
   if (event.rewardId !== undefined) {
     requireNonEmptyString(event.rewardId, `${path}.rewardId`);
   }
-  requireFiniteNumber(event.deltaXp, `${path}.deltaXp`);
+  requireSafeInteger(event.deltaXp, `${path}.deltaXp`);
   requireDateString(event.createdAt, `${path}.createdAt`);
   requireOptionalString(event.note, `${path}.note`);
   if (event.meta !== undefined) {
@@ -305,10 +385,11 @@ const validateLedgerEvent = (value: unknown, index: number): LedgerEvent => {
 
 const validateAppMeta = (value: unknown): Record<string, unknown> => {
   const appMeta = requireRecord(value, 'appMeta');
-  for (const key of Object.keys(appMeta)) {
-    if (!key.trim()) {
-      fail('appMeta contains an empty key.');
+  for (const [key, entry] of Object.entries(appMeta)) {
+    if (isUnsafeAppMetaKey(key)) {
+      fail(`appMeta contains unsafe key "${key}".`);
     }
+    validateKnownAppMetaValue(key, entry, fail);
   }
   return appMeta;
 };
@@ -325,14 +406,15 @@ const validateCrossTableReferences = (data: ExportBundleData) => {
 
 export const validateBackupImportPayload = (payload: unknown): ValidatedBackupImport => {
   const root = requireRecord(payload, 'payload');
-  const meta = validateMetadata(root.meta);
   // Keep legacy { meta, data } support because the existing app-level import type already
   // accepted ImportPayload<ExportBundleData>. Do not broaden beyond this wrapper shape.
-  const dataRoot = isRecord(root.data) ? root.data : root;
+  const hasDataWrapper = Object.hasOwn(root, 'data');
+  const dataRoot = hasDataWrapper ? requireRecord(root.data, 'data') : root;
+  const meta = validateBackupMetadata(root, dataRoot);
 
   const data: ExportBundleData = {
     tasks: requireArray(dataRoot.tasks, 'tasks').map(validateTask),
-    projects: requireArray(dataRoot.projects, 'projects').map(validateProject),
+    projects: requireOptionalArray(dataRoot.projects, 'projects').map(validateProject),
     rewards: requireArray(dataRoot.rewards, 'rewards').map(validateReward),
     dailyLogs: requireArray(dataRoot.dailyLogs, 'dailyLogs').map(validateDailyLogEntry),
     ledgerEvents: requireArray(dataRoot.ledgerEvents, 'ledgerEvents').map(validateLedgerEvent),

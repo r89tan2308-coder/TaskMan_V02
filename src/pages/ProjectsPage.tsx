@@ -58,6 +58,9 @@ const PROJECTS_COPY = {
     editProjectTask: 'Редактировать задачу проекта',
     newProjectTask: 'Новая задача проекта',
     dragHint: 'Перетащить, чтобы изменить порядок',
+    checklist: 'Чеклист',
+    expandChecklist: 'Развернуть чеклист',
+    collapseChecklist: 'Свернуть чеклист',
     overdue: 'Просрочено',
     missed: 'Пропущено',
     value: 'Ценность',
@@ -126,6 +129,9 @@ const PROJECTS_COPY = {
     editProjectTask: 'Edit Project Task',
     newProjectTask: 'New Project Task',
     dragHint: 'Drag to reorder',
+    checklist: 'Checklist',
+    expandChecklist: 'Expand checklist',
+    collapseChecklist: 'Collapse checklist',
     overdue: 'Overdue',
     missed: 'Missed',
     value: 'Value',
@@ -437,6 +443,13 @@ function ProjectTaskRow({
   const deadlineLabel = formatDeadline(task.deadline);
   const taskValue = getTaskValue(task);
   const showUndo = status === 'completed';
+  const checklistItems = useMemo(() => {
+    if (!Array.isArray(task.checklist)) return [];
+    return [...task.checklist].sort((left, right) => left.order - right.order);
+  }, [task.checklist]);
+  const hasChecklist = checklistItems.length > 0;
+  const [checklistExpanded, setChecklistExpanded] = useState(false);
+  const checklistDetailsId = useId();
 
   return (
     <div
@@ -457,6 +470,21 @@ function ProjectTaskRow({
           {showDragGrip ? <span className="tm-project-task-grip" aria-hidden="true">↕</span> : null}
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
+              {hasChecklist ? (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setChecklistExpanded((current) => !current);
+                  }}
+                  className="tm-button tm-button-ghost tm-button-sm px-2"
+                  aria-expanded={checklistExpanded}
+                  aria-controls={checklistDetailsId}
+                  aria-label={checklistExpanded ? copy.collapseChecklist : copy.expandChecklist}
+                >
+                  {checklistExpanded ? 'v' : '>'}
+                </button>
+              ) : null}
               <h3 className="tm-task-title whitespace-normal break-words">{task.title}</h3>
               {status === 'overdue' ? (
                 <span className="tm-badge tm-badge-danger tm-chip tm-chip-danger">{copy.overdue}</span>
@@ -471,6 +499,26 @@ function ProjectTaskRow({
             {deadlineLabel ? <p className="text-xs text-amber-200/70">{copy.deadline} {deadlineLabel}</p> : null}
             {task.comment ? (
               <p className="text-sm text-amber-100/90 whitespace-pre-wrap">{task.comment}</p>
+            ) : null}
+            {hasChecklist && checklistExpanded ? (
+              <div id={checklistDetailsId} className="tm-task-details tm-project-task-checklist space-y-2">
+                <p className="tm-task-details-title">{copy.checklist}</p>
+                <div className="space-y-2">
+                  {checklistItems.map((item) => (
+                    <label key={item.id} className="flex items-start gap-2 text-sm text-amber-100/90">
+                      <input
+                        type="checkbox"
+                        checked={item.done}
+                        readOnly
+                        className="mt-1"
+                      />
+                      <span className={item.done ? 'line-through opacity-70' : ''}>
+                        {item.text}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
             ) : null}
           </div>
         </div>

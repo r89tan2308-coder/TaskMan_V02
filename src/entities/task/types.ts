@@ -19,6 +19,7 @@ export interface Task {
   id: string;
   title: string;
   comment?: string;
+  completionReward?: string;
   projectId?: string | null;
   checklist?: TaskChecklistItem[];
   skillTags?: string[];

@@ -47,7 +47,8 @@ const normalizePlanPeriodicity = (value: unknown): Periodicity | null => {
   if (typeof value !== 'string') return null;
   const normalized = value.trim();
   if (isAllowedPeriodicity(normalized)) return normalized;
-  return PERIODICITY_ALIASES[normalized.toLowerCase()] ?? null;
+  const alias = normalized.toLowerCase();
+  return Object.hasOwn(PERIODICITY_ALIASES, alias) ? PERIODICITY_ALIASES[alias] : null;
 };
 
 const isAllowedRarity = (value: unknown): value is Rarity =>
@@ -81,6 +82,7 @@ const normalizePlanPayloadShape = (payload: Record<string, unknown>) => {
         dueDate: entry.dueDate ?? null,
         periodicity: entry.periodicity,
         note: entry.note,
+        completionReward: entry.completionReward,
         rarity: entry.rarity,
         value: entry.value
       };
@@ -135,6 +137,7 @@ const buildTaskSignature = ({
   dueDate,
   periodicity,
   note,
+  completionReward,
   rarity,
   value
 }: {
@@ -144,6 +147,7 @@ const buildTaskSignature = ({
   dueDate: string | null;
   periodicity: Periodicity;
   note?: string | null;
+  completionReward?: string | null;
   rarity: Rarity;
   value: number;
 }) =>
@@ -154,6 +158,7 @@ const buildTaskSignature = ({
     dueDate ?? '',
     periodicity,
     normalizeText(note),
+    normalizeText(completionReward),
     rarity,
     Math.trunc(value)
   ].join('|');
@@ -190,6 +195,7 @@ const buildPlanImportRuntimeContext = async (): Promise<PlanImportRuntimeContext
             dueDate: formatDeadlineAsPlanDate(task.deadline),
             periodicity: task.periodicity,
             note: task.comment ?? null,
+            completionReward: task.completionReward ?? null,
             rarity: task.rarity,
             value: getTaskValue(task)
           })
@@ -211,6 +217,7 @@ export async function buildPlanExportPayload(): Promise<PlanExportPayload> {
       dueDate: formatDeadlineAsPlanDate(task.deadline),
       periodicity: task.periodicity,
       note: task.comment?.trim() ? task.comment.trim() : undefined,
+      completionReward: task.completionReward?.trim() ? task.completionReward.trim() : undefined,
       rarity: task.rarity,
       value: getTaskValue(task),
       status: 'open' as const
@@ -300,6 +307,8 @@ export function validatePlanImportPayload(payload: unknown): PlanImportPayload {
     const dueDateRaw = entry.dueDate;
     const periodicity = normalizePlanPeriodicity(entry.periodicity);
     const note = typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim() : undefined;
+    const completionReward =
+      typeof entry.completionReward === 'string' && entry.completionReward.trim() ? entry.completionReward.trim() : undefined;
     const rarity = entry.rarity;
     const value = typeof entry.value === 'number' ? entry.value : Number.NaN;
 
@@ -323,8 +332,8 @@ export function validatePlanImportPayload(payload: unknown): PlanImportPayload {
     if (!isAllowedRarity(rarity)) {
       throw new Error(`createTasks[${index}] содержит неподдерживаемую rarity.`);
     }
-    if (!Number.isFinite(value) || value <= 0) {
-      throw new Error(`createTasks[${index}].value должен быть положительным числом.`);
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new Error(`createTasks[${index}].value должен быть положительным целым числом.`);
     }
 
     const dueDate: string | null = typeof dueDateRaw === 'string' ? dueDateRaw.trim() : null;
@@ -336,8 +345,9 @@ export function validatePlanImportPayload(payload: unknown): PlanImportPayload {
       dueDate,
       periodicity,
       note,
+      completionReward,
       rarity,
-      value: Math.round(value)
+      value
     };
   });
 
@@ -415,6 +425,7 @@ export async function preparePlanImportPreview(payload: unknown): Promise<PlanIm
         dueDate: task.dueDate,
         periodicity: task.periodicity,
         note: task.note ?? null,
+        completionReward: task.completionReward ?? null,
         rarity: task.rarity,
         value: task.value
       })
@@ -433,6 +444,7 @@ export async function preparePlanImportPreview(payload: unknown): Promise<PlanIm
       dueDate: task.dueDate,
       periodicity: task.periodicity,
       note: task.note,
+      completionReward: task.completionReward,
       rarity: task.rarity,
       value: task.value,
       exactDuplicate,
@@ -516,6 +528,7 @@ const applyValidatedPlanImportPayload = async (
       dueDate: task.dueDate,
       periodicity: task.periodicity,
       note: task.note ?? null,
+      completionReward: task.completionReward ?? null,
       rarity: task.rarity,
       value: task.value
     });
@@ -532,6 +545,7 @@ const applyValidatedPlanImportPayload = async (
       deadline: parsePlanDateToDeadline(task.dueDate),
       periodicity: task.periodicity,
       comment: task.note,
+      ...(task.completionReward ? { completionReward: task.completionReward } : {}),
       rarity: task.rarity,
       xpOverride: task.value
     });

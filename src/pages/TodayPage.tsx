@@ -39,6 +39,7 @@ import { useLocale, type AppLocale } from '../i18n/appLocale';
 import { db } from '../db';
 import { xpForTask } from '../logic/xp';
 import { computeTaskDailyStreak } from '../logic/streak';
+import { enumerateDisplayGroups } from '../logic/taskDisplayOrder';
 import { LedgerEvent } from '../entities/ledger/types';
 import { StreakState } from '../entities/streak/types';
 import { emitPetEvent } from '../features/pet/petEvents';
@@ -48,8 +49,32 @@ type TaskSort = 'manual' | 'rarity' | 'createdAt';
 type TaskStatus = 'pending' | 'overdue' | 'completed' | 'missed';
 type TodayQueueTab = TaskBucket;
 type SkillsStatsState = {
-  characteristics?: Array<{ name?: string | null }>;
-  skills?: Array<{ name?: string | null }>;
+  characteristics?: Array<{ id?: string | null; name?: string | null; value?: number | null }>;
+  skills?: Array<{ id?: string | null; name?: string | null; value?: number | null }>;
+};
+type SkillsNotesState = {
+  characteristics?: Record<string, string>;
+  skills?: Record<string, string>;
+};
+type BalanceWheelState = {
+  segments?: Array<{ id?: string | null; name?: string | null; score?: number | null }>;
+};
+type AppSearchNoteEntry = {
+  id: string;
+  title: string;
+  summary: string;
+  body: string;
+  rarity: Rarity;
+};
+type AppSearchNotesPayload = {
+  notes?: AppSearchNoteEntry[];
+};
+type SkillSearchItem = {
+  id: string;
+  kind: 'segment' | 'characteristic' | 'skill';
+  title: string;
+  note: string;
+  value?: number;
 };
 
 const RARITY_STYLES: Record<Rarity, { border: string; text: string; accent: string }> = {
@@ -85,6 +110,34 @@ const QUEUE_LABELS: Record<TodayQueueTab, string> = {
   next: 'Next',
   backlog: 'Backlog'
 };
+type WindowScrollSnapshot = { left: number; top: number };
+
+const captureWindowScroll = (): WindowScrollSnapshot | null => {
+  if (typeof window === 'undefined') return null;
+  return { left: window.scrollX, top: window.scrollY };
+};
+
+const restoreWindowScroll = (snapshot: WindowScrollSnapshot | null) => {
+  if (!snapshot || typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  const restore = () => {
+    const maxTop = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    window.scrollTo(snapshot.left, Math.min(snapshot.top, maxTop));
+  };
+
+  window.requestAnimationFrame(() => {
+    restore();
+    window.requestAnimationFrame(restore);
+  });
+};
+
+const blurActiveElement = () => {
+  if (typeof document === 'undefined') return;
+  const activeElement = document.activeElement;
+  if (activeElement instanceof HTMLElement) {
+    activeElement.blur();
+  }
+};
 const TODAY_COPY = {
   ru: {
     queueAria: 'Очереди задач',
@@ -119,6 +172,9 @@ const TODAY_COPY = {
     },
     valueLabel: 'Ценность',
     commentBadge: 'комм.',
+    completionRewardLabel: (reward: string) => `🎁 После: ${reward}`,
+    completionRewardTrace: (reward: string) => `🎁 ${reward}`,
+    completionRewardUnlocked: (reward: string) => `Награда открыта: ${reward}`,
     overdueBadge: 'просрочена',
     month: 'месяц',
     week: 'неделя',
@@ -227,7 +283,17 @@ const TODAY_COPY = {
     },
     filters: 'Фильтры',
     search: 'Поиск',
-    searchPlaceholder: 'Найти задачу',
+    searchPlaceholder: 'Найти везде',
+    clearSearch: 'Очистить поиск',
+    searchResultsTitle: 'Результаты поиска',
+    tasksResultsTitle: 'Задачи',
+    notesResultsTitle: 'Заметки',
+    skillsResultsTitle: 'Навыки',
+    searchResultKinds: {
+      segment: 'Сфера',
+      characteristic: 'Характеристика',
+      skill: 'Навык'
+    },
     sort: 'Сортировка',
     periodicity: 'Периодичность',
     addTask: '+ Задача',
@@ -239,6 +305,7 @@ const TODAY_COPY = {
     noCompletedToday: 'Сегодня ещё нет закрытых задач.',
     noResultsTitle: 'Ничего не найдено',
     noResultsText: 'Попробуй изменить поиск или фильтры.',
+    noAppResultsText: 'Ничего не найдено в задачах, заметках и навыках.',
     activeEmptyTitle: 'Активных задач на сегодня нет',
     activeEmptyText: 'Добавь новую задачу или возьми что-то из следующего слоя.',
     dueSoonTitle: 'Скоро дедлайн',
@@ -295,6 +362,9 @@ const TODAY_COPY = {
     },
     valueLabel: 'Value',
     commentBadge: 'note',
+    completionRewardLabel: (reward: string) => `🎁 After: ${reward}`,
+    completionRewardTrace: (reward: string) => `🎁 ${reward}`,
+    completionRewardUnlocked: (reward: string) => `Reward unlocked: ${reward}`,
     overdueBadge: 'overdue',
     month: 'month',
     week: 'week',
@@ -403,7 +473,17 @@ const TODAY_COPY = {
     },
     filters: 'Filters',
     search: 'Search',
-    searchPlaceholder: 'Find a task',
+    searchPlaceholder: 'Search everywhere',
+    clearSearch: 'Clear search',
+    searchResultsTitle: 'Search results',
+    tasksResultsTitle: 'Tasks',
+    notesResultsTitle: 'Notes',
+    skillsResultsTitle: 'Skills',
+    searchResultKinds: {
+      segment: 'Area',
+      characteristic: 'Characteristic',
+      skill: 'Skill'
+    },
     sort: 'Sort',
     periodicity: 'Periodicity',
     addTask: '+ Add task',
@@ -415,6 +495,7 @@ const TODAY_COPY = {
     noCompletedToday: 'No completed tasks today yet.',
     noResultsTitle: 'Nothing found',
     noResultsText: 'Try changing the search or filters.',
+    noAppResultsText: 'Nothing found in tasks, notes, or skills.',
     activeEmptyTitle: 'No active tasks for today',
     activeEmptyText: 'Add a new task or pull something from the next layer.',
     dueSoonTitle: 'Due soon',
@@ -450,6 +531,9 @@ const weekdaySelectionsEqual = (
   );
 const PINNED_REWARDS_META_KEY = 'pinnedRewards';
 const SKILLS_STATS_META_KEY = 'skillsStats';
+const SKILLS_NOTES_META_KEY = 'skillsNotes';
+const BALANCE_WHEEL_META_KEY = 'balanceWheel';
+const NOTES_META_KEY = 'notes';
 const DEFAULT_CHARACTERISTIC_NAMES = [
   'Выносливость',
   'Сила',
@@ -1000,6 +1084,9 @@ function TaskProgressControls({
 const getTaskValue = (task: Task) =>
   typeof task.xpOverride === 'number' ? task.xpOverride : xpForTask(task);
 
+const getCompletionRewardText = (task: Task) => task.completionReward?.trim() ?? '';
+
+
 const getTaskValueToneClass = (taskValue: number) => {
   const normalized = Math.max(1, Math.min(10, Math.round(taskValue)));
   if (normalized >= 9) return 'tm-task-value-legendary';
@@ -1050,6 +1137,106 @@ const buildSkillOptions = (stats?: SkillsStatsState) => {
     DEFAULT_SKILL_NAMES.forEach(addName);
   }
   return names;
+};
+
+const normalizeSearchString = (value: unknown) =>
+  typeof value === 'string' ? value.trim() : '';
+
+const normalizeSearchNumber = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+const normalizeNoteRarity = (value: unknown): Rarity => {
+  if (value === 'rare' || value === 'epic' || value === 'legendary') return value;
+  return 'common';
+};
+
+const normalizeAppSearchNotes = (value?: AppSearchNotesPayload | AppSearchNoteEntry[]) => {
+  const list = Array.isArray(value) ? value : value?.notes;
+  if (!Array.isArray(list)) return [];
+
+  return list
+    .map((note, index) => {
+      const title = normalizeSearchString(note?.title);
+      const summary = normalizeSearchString(note?.summary);
+      const body = normalizeSearchString(note?.body);
+      return {
+        id: normalizeSearchString(note?.id) || `note-${index}`,
+        title,
+        summary,
+        body,
+        rarity: normalizeNoteRarity(note?.rarity)
+      };
+    })
+    .filter((note) => note.title || note.summary || note.body);
+};
+
+const buildSkillSearchItems = (
+  stats?: SkillsStatsState,
+  notes?: SkillsNotesState,
+  wheel?: BalanceWheelState
+) => {
+  const items: SkillSearchItem[] = [];
+  const seen = new Set<string>();
+  const addItem = (
+    kind: SkillSearchItem['kind'],
+    id: string,
+    title: string,
+    note = '',
+    value?: number
+  ) => {
+    const normalizedTitle = title.trim();
+    if (!normalizedTitle) return;
+    const key = `${kind}:${id || normalizedTitle.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({ id: id || key, kind, title: normalizedTitle, note: note.trim(), value });
+  };
+
+  wheel?.segments?.forEach((segment, index) => {
+    addItem(
+      'segment',
+      normalizeSearchString(segment?.id) || `segment-${index}`,
+      normalizeSearchString(segment?.name),
+      '',
+      normalizeSearchNumber(segment?.score)
+    );
+  });
+
+  stats?.characteristics?.forEach((characteristic, index) => {
+    const id = normalizeSearchString(characteristic?.id) || `characteristic-${index}`;
+    addItem(
+      'characteristic',
+      id,
+      normalizeSearchString(characteristic?.name),
+      notes?.characteristics?.[id] ?? '',
+      normalizeSearchNumber(characteristic?.value)
+    );
+  });
+
+  stats?.skills?.forEach((skill, index) => {
+    const id = normalizeSearchString(skill?.id) || `skill-${index}`;
+    addItem(
+      'skill',
+      id,
+      normalizeSearchString(skill?.name),
+      notes?.skills?.[id] ?? '',
+      normalizeSearchNumber(skill?.value)
+    );
+  });
+
+  if (!stats?.characteristics?.length) {
+    DEFAULT_CHARACTERISTIC_NAMES.forEach((name, index) => {
+      addItem('characteristic', `default-characteristic-${index}`, name);
+    });
+  }
+
+  if (!stats?.skills?.length) {
+    DEFAULT_SKILL_NAMES.forEach((name, index) => {
+      addItem('skill', `default-skill-${index}`, name);
+    });
+  }
+
+  return items;
 };
 
 const splitSkillTagsInput = (value: string) => {
@@ -1450,6 +1637,7 @@ function TaskCard({
   const commentValue = task.comment?.trim();
   const commentText = commentValue ? commentValue : copy.noComment;
   const hasComment = Boolean(commentValue);
+  const completionReward = getCompletionRewardText(task);
   const isArchived = Boolean(task.archived);
   const progressEnabled = Boolean(task.progressEnabled);
   const progressValue = normalizeProgressValue(task.progressValue ?? 0);
@@ -1537,6 +1725,11 @@ function TaskCard({
             <span className="tm-badge tm-badge-note tm-chip tm-chip-muted">{copy.commentBadge}</span>
           ) : null}
         </p>
+        {completionReward ? (
+          <p className="tm-task-completion-reward">
+            {copy.completionRewardLabel(completionReward)}
+          </p>
+        ) : null}
         {skillTags.length ? (
           <div className="tm-task-tags">
             {skillTags.map((tag, index) => (
@@ -1691,6 +1884,7 @@ function OverdueTaskCard({
   const commentValue = task.comment?.trim();
   const commentText = commentValue ? commentValue : copy.noComment;
   const hasComment = Boolean(commentValue);
+  const completionReward = getCompletionRewardText(task);
   const progressEnabled = Boolean(task.progressEnabled);
   const progressValue = normalizeProgressValue(task.progressValue ?? 0);
   const skillTags = Array.isArray(task.skillTags)
@@ -1762,6 +1956,11 @@ function OverdueTaskCard({
                 ) : null}
                 <span className="tm-badge tm-badge-danger tm-chip tm-chip-danger">{copy.overdueBadge}</span>
               </p>
+              {completionReward ? (
+                <p className="tm-task-completion-reward">
+                  {copy.completionRewardLabel(completionReward)}
+                </p>
+              ) : null}
               {overdueLabel ? <p className="text-xs text-rose-200">{overdueLabel}</p> : null}
               {skillTags.length ? (
                 <div className="tm-task-tags">
@@ -1936,6 +2135,7 @@ type CompletionFeedback = {
   id: string;
   message: string;
   xpDelta: number;
+  rewardMessage?: string;
 };
 
 type PendingTaskCompletion = {
@@ -1959,7 +2159,7 @@ const formatTimeOfDay = (value: unknown, locale: AppLocale = 'ru') => {
   });
 };
 
-const shouldShowTaskStreak = (streak?: StreakState | null) =>
+const shouldShowTaskStreak = (streak?: StreakState | null): streak is StreakState =>
   Boolean(streak && (streak.currentCount > 0 || streak.bestCount > 0));
 
 const formatTaskStreakLabel = (
@@ -2081,6 +2281,7 @@ function CompletedTodaySection({
             {entries.map((entry) => (
               (() => {
                 const taskStreak = taskStreakById.get(entry.task.id);
+                const completionReward = getCompletionRewardText(entry.task);
                 return (
                   <div key={`completed-today-${entry.task.id}-${entry.occurredAt}`} className="tm-card tm-completed-today-item px-3 py-3">
                     <div className="min-w-0 space-y-1">
@@ -2094,6 +2295,11 @@ function CompletedTodaySection({
                           <span>{formatTaskStreakLabel(taskStreak, copy)}</span>
                         ) : null}
                       </p>
+                      {completionReward ? (
+                        <p className="tm-completed-reward-trace">
+                          {copy.completionRewardTrace(completionReward)}
+                        </p>
+                      ) : null}
                     </div>
                     <button
                       type="button"
@@ -2131,6 +2337,7 @@ function CompletedTodaySection({
                 </p>
                 {historyEntries.map((entry) => {
                   const taskStreak = taskStreakById.get(entry.task.id);
+                  const completionReward = getCompletionRewardText(entry.task);
                   return (
                     <div
                       key={`completed-history-${entry.eventId}`}
@@ -2147,6 +2354,11 @@ function CompletedTodaySection({
                             <span>{formatTaskStreakLabel(taskStreak, copy)}</span>
                           ) : null}
                         </p>
+                        {completionReward ? (
+                          <p className="tm-completed-reward-trace">
+                            {copy.completionRewardTrace(completionReward)}
+                          </p>
+                        ) : null}
                       </div>
                       <button
                         type="button"
@@ -2261,9 +2473,16 @@ function CompletionFeedbackToast({ feedback }: { feedback: CompletionFeedback })
   return (
     <div className="tm-today-feedback-toast" role="status" aria-live="polite">
       <span className="tm-pill tm-chip tm-chip-xp">{formatXpDelta(feedback.xpDelta)}</span>
-      <p className="text-sm font-semibold text-amber-50 truncate max-w-[14rem] sm:max-w-[20rem]">
-        {feedback.message}
-      </p>
+      <div className="min-w-0">
+        <p className="text-sm font-semibold text-amber-50 truncate max-w-[14rem] sm:max-w-[20rem]">
+          {feedback.message}
+        </p>
+        {feedback.rewardMessage ? (
+          <p className="tm-completion-feedback-reward truncate max-w-[14rem] sm:max-w-[20rem]">
+            {feedback.rewardMessage}
+          </p>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -2284,6 +2503,7 @@ function ExecutionTaskCard({
   task,
   queue,
   projectLabel,
+  displayPosition,
   expanded,
   planning,
   completing,
@@ -2314,6 +2534,7 @@ function ExecutionTaskCard({
   task: Task;
   queue: TodayQueueTab;
   projectLabel?: string;
+  displayPosition: number;
   expanded: boolean;
   planning: boolean;
   completing?: boolean;
@@ -2354,13 +2575,12 @@ function ExecutionTaskCard({
   const taskValueToneClass = getTaskValueToneClass(taskValue);
   const deadlineDate = overdue ? getCurrentPeriodDeadline(task) : getNextDeadlineDate(task);
   const deadlineLabel = formatDeadline(deadlineDate, locale);
-  const reminderDate = getReminderDate(deadlineDate, task.reminder?.offsetMinutes);
-  const reminderLabel = formatDeadline(reminderDate, locale);
   const overdueLabel = overdue ? formatOverdueLabel(deadlineDate, new Date(), copy.relativeTime) : null;
   const dueSoonMeta = overdue ? null : getDueSoonMeta(deadlineDate, new Date(), copy.relativeTime, locale);
   const commentValue = task.comment?.trim();
   const commentPreview =
     commentValue && commentValue.length > 120 ? `${commentValue.slice(0, 117)}...` : commentValue;
+  const completionReward = getCompletionRewardText(task);
   const progressEnabled = Boolean(task.progressEnabled);
   const progressValue = normalizeProgressValue(task.progressValue ?? 0);
   const streakLabel = shouldShowTaskStreak(streak) ? formatTaskStreakLabel(streak as StreakState, copy) : null;
@@ -2386,7 +2606,12 @@ function ExecutionTaskCard({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [menuPosition, setMenuPosition] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [menuPosition, setMenuPosition] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
   const portalThemeClassName = getPortalThemeClassName();
   const suppressTitleClickRef = useRef(false);
 
@@ -2402,7 +2627,9 @@ function ExecutionTaskCard({
       const rect = anchor.getBoundingClientRect();
       const availableWidth = Math.max(160, window.innerWidth - TASK_OVERFLOW_MENU_GUTTER_PX * 2);
       const width = Math.min(TASK_OVERFLOW_MENU_MAX_WIDTH_PX, availableWidth);
-      const menuHeight = menuRef.current?.offsetHeight ?? 280;
+      const viewportBottom = window.innerHeight - TASK_OVERFLOW_MENU_GUTTER_PX;
+      const maxMenuHeight = Math.max(160, window.innerHeight - TASK_OVERFLOW_MENU_GUTTER_PX * 2);
+      const menuHeight = Math.min(menuRef.current?.offsetHeight ?? 280, maxMenuHeight);
       const preferredLeft = rect.right - width;
       const maxLeft = Math.max(
         TASK_OVERFLOW_MENU_GUTTER_PX,
@@ -2410,21 +2637,23 @@ function ExecutionTaskCard({
       );
       const left = Math.min(Math.max(TASK_OVERFLOW_MENU_GUTTER_PX, preferredLeft), maxLeft);
       const bottomTop = rect.bottom + TASK_OVERFLOW_MENU_OFFSET_PX;
-      const top =
+      const preferredTop =
         bottomTop + menuHeight <= window.innerHeight - TASK_OVERFLOW_MENU_GUTTER_PX
           ? bottomTop
-          : Math.max(
-              TASK_OVERFLOW_MENU_GUTTER_PX,
-              rect.top - menuHeight - TASK_OVERFLOW_MENU_OFFSET_PX
-            );
+          : rect.top - menuHeight - TASK_OVERFLOW_MENU_OFFSET_PX;
+      const maxTop = Math.max(TASK_OVERFLOW_MENU_GUTTER_PX, viewportBottom - menuHeight);
+      const top = Math.min(Math.max(TASK_OVERFLOW_MENU_GUTTER_PX, preferredTop), maxTop);
+      const maxHeight = Math.max(160, viewportBottom - top);
 
-      setMenuPosition({ top, left, width });
+      setMenuPosition({ top, left, width, maxHeight });
     };
 
     updateMenuPosition();
+    const frameId = window.requestAnimationFrame(updateMenuPosition);
     window.addEventListener('resize', updateMenuPosition);
     window.addEventListener('scroll', updateMenuPosition, true);
     return () => {
+      window.cancelAnimationFrame(frameId);
       window.removeEventListener('resize', updateMenuPosition);
       window.removeEventListener('scroll', updateMenuPosition, true);
     };
@@ -2503,7 +2732,8 @@ function ExecutionTaskCard({
                   : detailsLabel
               }
             >
-              <span className={`tm-task-title ${taskValueToneClass} whitespace-normal break-words`}>
+              <span className="tm-task-order-number">{displayPosition}</span>
+              <span className={`tm-task-title ${taskValueToneClass} min-w-0 flex-1 whitespace-normal break-words`}>
                 {task.title}
               </span>
             </button>
@@ -2535,6 +2765,11 @@ function ExecutionTaskCard({
               {copy.valueLabel} {taskValue}
             </span>
           </p>
+          {completionReward ? (
+            <p className="tm-task-completion-reward">
+              {copy.completionRewardLabel(completionReward)}
+            </p>
+          ) : null}
           {projectLabel ? (
             <div>
               <span className="tm-project-chip tm-chip tm-chip-project">{projectLabel}</span>
@@ -2554,11 +2789,8 @@ function ExecutionTaskCard({
               ))}
             </div>
           ) : null}
-          {deadlineLabel || reminderLabel ? (
-            <p className="text-sm text-amber-200/70 flex flex-wrap gap-3">
-              {deadlineLabel ? <span>{deadlineLabel}</span> : null}
-              {reminderLabel ? <span>{copy.remindPrefix} {reminderLabel}</span> : null}
-            </p>
+          {deadlineLabel ? (
+            <p className="text-sm text-amber-200/70">{deadlineLabel}</p>
           ) : null}
           {commentPreview && !showDetails ? (
             <p className="text-sm text-amber-100/90 whitespace-pre-wrap">{commentPreview}</p>
@@ -2617,7 +2849,8 @@ function ExecutionTaskCard({
               style={{
                 top: `${menuPosition.top}px`,
                 left: `${menuPosition.left}px`,
-                width: `${menuPosition.width}px`
+                width: `${menuPosition.width}px`,
+                maxHeight: `${menuPosition.maxHeight}px`
               }}
             >
               <button
@@ -2761,6 +2994,8 @@ export function TodayPage() {
   const [rewards, setRewards] = useState<Reward[]>([]);
   const [pinnedRewardIds, setPinnedRewardIds] = useState<string[]>([]);
   const [skillOptions, setSkillOptions] = useState<string[]>([]);
+  const [appNotes, setAppNotes] = useState<AppSearchNoteEntry[]>([]);
+  const [skillSearchItems, setSkillSearchItems] = useState<SkillSearchItem[]>([]);
   const [adding, setAdding] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loggingTaskId, setLoggingTaskId] = useState<string | null>(null);
@@ -2855,14 +3090,28 @@ export function TodayPage() {
 
   const load = async () => {
     setLoading(true);
-    const [t, balance, eventsData, rewardsData, projectsData, pinned, stats] = await Promise.all([
+    const [
+      t,
+      balance,
+      eventsData,
+      rewardsData,
+      projectsData,
+      pinned,
+      stats,
+      storedNotes,
+      skillsNotes,
+      balanceWheel
+    ] = await Promise.all([
       listTasks(),
       getXpBalance(),
       listEvents(),
       db.rewards.toArray(),
       listProjects(),
       getAppMetaValue<string[]>(PINNED_REWARDS_META_KEY),
-      getAppMetaValue<SkillsStatsState>(SKILLS_STATS_META_KEY)
+      getAppMetaValue<SkillsStatsState>(SKILLS_STATS_META_KEY),
+      getAppMetaValue<AppSearchNotesPayload | AppSearchNoteEntry[]>(NOTES_META_KEY),
+      getAppMetaValue<SkillsNotesState>(SKILLS_NOTES_META_KEY),
+      getAppMetaValue<BalanceWheelState>(BALANCE_WHEEL_META_KEY)
     ]);
     const normalizedPins = Array.isArray(pinned)
       ? pinned.filter((id): id is string => typeof id === 'string')
@@ -2933,6 +3182,8 @@ export function TodayPage() {
     setProjects(projectsData);
     setPinnedRewardIds(normalizedPins);
     setSkillOptions(buildSkillOptions(stats));
+    setAppNotes(normalizeAppSearchNotes(storedNotes));
+    setSkillSearchItems(buildSkillSearchItems(stats, skillsNotes, balanceWheel));
     setXp(balance);
     setDailyXp(earnedToday);
     setTaskStatusById(nextStatusById);
@@ -2989,26 +3240,14 @@ export function TodayPage() {
     };
   }, []);
 
-  const uniqueTasks = useMemo(() => {
-    const seen = new Set<string>();
-    const result: Task[] = [];
-    for (const task of tasks) {
-      const key = normalizeTaskDedupeKey(task);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push(task);
-    }
-    return result;
-  }, [tasks]);
-
   const sortedTasks = useMemo(() => {
     const getManualSortValue = (task: Task) =>
       typeof task.sortOrder === 'number'
         ? task.sortOrder
         : Date.parse(task.createdAt ?? '') || 0;
-  const getRaritySortValue = (task: Task) => RARITY_SORT_ORDER[task.rarity] ?? 0;
+    const getRaritySortValue = (task: Task) => RARITY_SORT_ORDER[task.rarity] ?? 0;
     const getCreatedSortValue = (task: Task) => Date.parse(task.createdAt ?? '') || 0;
-    return [...uniqueTasks].sort((a, b) => {
+    return [...tasks].sort((a, b) => {
       if (sortMode === 'rarity') {
         const rarityDelta = getRaritySortValue(b) - getRaritySortValue(a);
         if (rarityDelta !== 0) return rarityDelta;
@@ -3019,7 +3258,7 @@ export function TodayPage() {
       }
       return getManualSortValue(b) - getManualSortValue(a);
     });
-  }, [sortMode, uniqueTasks]);
+  }, [sortMode, tasks]);
 
   const rewardsById = useMemo(
     () => new Map(rewards.map((reward) => [reward.id, reward])),
@@ -3145,6 +3384,7 @@ export function TodayPage() {
     const haystack = [
       task.title,
       task.comment ?? '',
+      task.completionReward ?? '',
       task.projectId ? projectsById.get(task.projectId)?.title ?? '' : '',
       ...(Array.isArray(task.skillTags) ? task.skillTags : [])
     ]
@@ -3278,6 +3518,25 @@ export function TodayPage() {
     () => filteredCompletedHistoryEntries.slice(0, 100),
     [filteredCompletedHistoryEntries]
   );
+
+  const matchesAppSearchText = (values: unknown[]) => {
+    if (!searchActive) return true;
+    return values
+      .map((value) => String(value ?? ''))
+      .join(' ')
+      .toLowerCase()
+      .includes(normalizedSearchQuery);
+  };
+
+  const noteSearchResults = searchActive
+    ? appNotes.filter((note) => matchesAppSearchText([note.title, note.summary, note.body]))
+    : [];
+
+  const skillSearchResults = searchActive
+    ? skillSearchItems.filter((item) =>
+        matchesAppSearchText([item.title, item.note, item.kind, item.value])
+      )
+    : [];
 
   const quotaStatusByTaskId = useMemo(() => {
     const result = new Map<
@@ -3445,11 +3704,13 @@ export function TodayPage() {
       const result = await logTaskEvent(task, missed ? 'TASK_MISSED' : 'TASK_DONE', occurredAt);
       await load();
       if (!missed) {
+        const completionReward = getCompletionRewardText(task);
         setCompletionFeedback({
           id: result.projectBonus?.eventId ?? result.event.id,
           message: result.projectBonus
             ? copy.completionFeedbackProject
             : copy.completionFeedbackTask(task.title),
+          rewardMessage: completionReward ? copy.completionRewardUnlocked(completionReward) : undefined,
           xpDelta: result.projectBonus?.bonusXp ?? Math.max(0, result.event.deltaXp)
         });
         emitPetEvent({
@@ -3563,12 +3824,17 @@ export function TodayPage() {
   };
 
   const deleteTaskItem = async (task: Task) => {
+    const scrollSnapshot = captureWindowScroll();
     const confirmed = await showAppConfirm({
       message: copy.deleteConfirm(task.title),
       confirmLabel: copy.deleteConfirmLabel,
       tone: 'danger'
     });
-    if (!confirmed) return;
+    if (!confirmed) {
+      restoreWindowScroll(scrollSnapshot);
+      return;
+    }
+    blurActiveElement();
     setDeletingTaskId(task.id);
     try {
       await deleteTask(task.id);
@@ -3590,6 +3856,7 @@ export function TodayPage() {
       await showAppAlert(copy.failedDeleteTask);
     } finally {
       setDeletingTaskId(null);
+      restoreWindowScroll(scrollSnapshot);
     }
   };
 
@@ -3824,6 +4091,7 @@ export function TodayPage() {
   const renderExecutionCard = (
     task: Task,
     queue: TodayQueueTab,
+    displayPosition: number,
     overdue = false
   ) => {
     const reorderScopeTasks =
@@ -3841,6 +4109,7 @@ export function TodayPage() {
         task={task}
         queue={queue}
         projectLabel={task.projectId ? projectsById.get(task.projectId)?.title : undefined}
+        displayPosition={displayPosition}
         overdue={overdue}
         streak={dailyTaskStreakById.get(task.id)}
         expanded={isTaskExpanded(task)}
@@ -3944,6 +4213,68 @@ export function TodayPage() {
       : activeQueue === 'next'
       ? visibleNextTasks
       : visibleBacklogTasks;
+  const [positionedOverdueTasks, positionedDueSoonTasks, positionedTodayTasks] =
+    enumerateDisplayGroups([visibleOverdueTasks, visibleDueSoonTasks, visibleTodayTasks]);
+  const [positionedCurrentQueueTasks] = enumerateDisplayGroups([currentQueueTasks]);
+  const searchTaskGroups = [
+    {
+      key: 'overdue',
+      title: copy.overdue,
+      count: visibleOverdueTasks.length,
+      tasks: visibleOverdueTasks,
+      queue: 'today' as TodayQueueTab,
+      overdue: true,
+      toneClassName: 'text-rose-200'
+    },
+    {
+      key: 'due-soon',
+      title: copy.dueSoonTitle,
+      count: visibleDueSoonTasks.length,
+      tasks: visibleDueSoonTasks,
+      queue: 'today' as TodayQueueTab,
+      overdue: false
+    },
+    {
+      key: 'today',
+      title: copy.queueLabels.today,
+      count: visibleTodayTasks.length,
+      tasks: visibleTodayTasks,
+      queue: 'today' as TodayQueueTab,
+      overdue: false
+    },
+    {
+      key: 'inbox',
+      title: copy.queueLabels.inbox,
+      count: visibleInboxTasks.length,
+      tasks: visibleInboxTasks,
+      queue: 'inbox' as TodayQueueTab,
+      overdue: false
+    },
+    {
+      key: 'next',
+      title: copy.queueLabels.next,
+      count: visibleNextTasks.length,
+      tasks: visibleNextTasks,
+      queue: 'next' as TodayQueueTab,
+      overdue: false
+    },
+    {
+      key: 'backlog',
+      title: copy.queueLabels.backlog,
+      count: visibleBacklogTasks.length,
+      tasks: visibleBacklogTasks,
+      queue: 'backlog' as TodayQueueTab,
+      overdue: false
+    }
+  ].filter((group) => group.count > 0);
+  const positionedSearchTaskGroups = enumerateDisplayGroups(
+    searchTaskGroups.map((group) => group.tasks)
+  );
+  const searchTaskResultCount = searchTaskGroups.reduce((total, group) => total + group.count, 0);
+  const completedSearchResultCount =
+    visibleCompletedTodayEntries.length + filteredCompletedHistoryEntries.length;
+  const globalSearchResultCount =
+    searchTaskResultCount + completedSearchResultCount + noteSearchResults.length + skillSearchResults.length;
 
   const systemTaskTotalCount = actionableTasks.length;
   const secondaryQueueSummary = `${copy.dueSoon} ${statsDueSoonCount} · ${copy.total} ${systemTaskTotalCount} · ${copy.queueSystemLabels.inbox} ${statsInboxCount} · ${copy.queueSystemLabels.next} ${nextTasks.length} · ${copy.queueSystemLabels.backlog} ${backlogTasks.length}`;
@@ -3997,11 +4328,11 @@ export function TodayPage() {
           {topSummarySection}
 
           <section className="tm-panel p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="tm-today-action-row">
               <div className="relative z-40 self-start" ref={sortMenuRef}>
                 <button
                   onClick={() => setSortOpen((prev) => !prev)}
-                  className="tm-button tm-button-ghost"
+                  className="tm-button tm-button-ghost tm-today-action-button"
                   aria-haspopup="true"
                   aria-expanded={sortOpen}
                 >
@@ -4009,18 +4340,6 @@ export function TodayPage() {
                 </button>
                 {sortOpen ? (
                   <div className="absolute left-0 top-full mt-2 tm-panel p-3 z-50 w-72 max-w-[calc(100vw-2.5rem)] space-y-3 sm:left-auto sm:right-0">
-                    <div className="space-y-2">
-                      <label htmlFor="task-search" className="text-xs tm-label">
-                        {copy.search}
-                      </label>
-                      <input
-                        id="task-search"
-                        value={searchQuery}
-                        onChange={(event) => setSearchQuery(event.target.value)}
-                        className="tm-input text-sm"
-                        placeholder={copy.searchPlaceholder}
-                      />
-                    </div>
                     <div className="space-y-2">
                       <label htmlFor="task-sort" className="text-xs tm-label">
                         {copy.sort}
@@ -4058,10 +4377,33 @@ export function TodayPage() {
                   </div>
                 ) : null}
               </div>
+              <div className="tm-today-search">
+                <label htmlFor="task-search-inline" className="sr-only">
+                  {copy.search}
+                </label>
+                <input
+                  id="task-search-inline"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  className="tm-input tm-today-search-input text-sm"
+                  placeholder={copy.searchPlaceholder}
+                />
+                {searchActive ? (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="tm-today-search-clear"
+                    aria-label={copy.clearSearch}
+                  >
+                    ×
+                  </button>
+                ) : null}
+              </div>
               <button
                 type="button"
                 onClick={() => setAdding(true)}
-                className="tm-button tm-button-primary ml-auto"
+                className="tm-button tm-button-primary tm-today-action-button"
               >
                 {copy.addTask}
               </button>
@@ -4088,7 +4430,7 @@ export function TodayPage() {
             </div>
           </section>
 
-          {queueTabsSection}
+          {searchActive ? null : queueTabsSection}
 
           {loading ? (
             <section className="tm-panel p-4">
@@ -4103,6 +4445,125 @@ export function TodayPage() {
                 />
               </section>
             </>
+          ) : searchActive ? (
+            <section className="space-y-4" aria-label={copy.searchResultsTitle}>
+              <div className="tm-search-results-heading">
+                <h2 className="text-lg font-semibold tm-title">{copy.searchResultsTitle}</h2>
+                <span className="tm-badge tm-badge-note tm-chip tm-chip-muted">
+                  {globalSearchResultCount}
+                </span>
+              </div>
+
+              {globalSearchResultCount === 0 ? (
+                <TaskEmptyState
+                  title={copy.noResultsTitle}
+                  text={copy.noAppResultsText}
+                />
+              ) : (
+                <>
+                  {searchTaskGroups.length > 0 ? (
+                    <section className="space-y-4">
+                      <div className="tm-search-results-heading">
+                        <h3 className="text-base font-semibold tm-title">{copy.tasksResultsTitle}</h3>
+                        <span className="tm-badge tm-badge-note tm-chip tm-chip-muted">
+                          {searchTaskResultCount}
+                        </span>
+                      </div>
+                      {searchTaskGroups.map((group, groupIndex) => (
+                        <QueueSection
+                          key={group.key}
+                          title={group.title}
+                          count={group.count}
+                          toneClassName={group.toneClassName}
+                        >
+                          <div className="tm-task-list-grid">
+                            {positionedSearchTaskGroups[groupIndex].map(({ item: task, position }) =>
+                              renderExecutionCard(task, group.queue, position, group.overdue)
+                            )}
+                          </div>
+                        </QueueSection>
+                      ))}
+                    </section>
+                  ) : null}
+
+                  {noteSearchResults.length > 0 ? (
+                    <QueueSection title={copy.notesResultsTitle} count={noteSearchResults.length}>
+                      <div className="tm-search-results-grid">
+                        {noteSearchResults.map((note) => {
+                          const preview = note.summary || note.body;
+                          return (
+                            <article key={note.id} className="tm-card tm-search-result-card">
+                              <div className="tm-search-result-meta">
+                                <span className="tm-badge tm-badge-note tm-chip tm-chip-muted">
+                                  {copy.notesResultsTitle}
+                                </span>
+                                <span className="tm-badge tm-badge-note tm-chip tm-chip-rarity">
+                                  {copy.rarityLabels[note.rarity]}
+                                </span>
+                              </div>
+                              <p className="tm-search-result-title">
+                                {note.title || copy.notesResultsTitle}
+                              </p>
+                              {preview ? (
+                                <p className="tm-search-result-body">{preview}</p>
+                              ) : null}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </QueueSection>
+                  ) : null}
+
+                  {skillSearchResults.length > 0 ? (
+                    <QueueSection title={copy.skillsResultsTitle} count={skillSearchResults.length}>
+                      <div className="tm-search-results-grid">
+                        {skillSearchResults.map((item) => (
+                          <article key={`${item.kind}-${item.id}`} className="tm-card tm-search-result-card">
+                            <div className="tm-search-result-meta">
+                              <span className="tm-badge tm-badge-note tm-chip tm-chip-muted">
+                                {copy.searchResultKinds[item.kind]}
+                              </span>
+                              {typeof item.value === 'number' ? (
+                                <span className="tm-badge tm-badge-note tm-chip tm-chip-xp">
+                                  {item.value}
+                                </span>
+                              ) : null}
+                            </div>
+                            <p className="tm-search-result-title">{item.title}</p>
+                            {item.note ? (
+                              <p className="tm-search-result-body">{item.note}</p>
+                            ) : null}
+                          </article>
+                        ))}
+                      </div>
+                    </QueueSection>
+                  ) : null}
+
+                  {completedSearchResultCount > 0 ? (
+                    <CompletedTodaySection
+                      entries={visibleCompletedTodayEntries}
+                      historyEntries={visibleCompletedHistoryEntries}
+                      historyTotalCount={filteredCompletedHistoryEntries.length}
+                      totalCount={completedTodayCount}
+                      expanded={showCompletedToday}
+                      historyExpanded={showCompletedHistory}
+                      onToggle={() => setShowCompletedToday((prev) => !prev)}
+                      onToggleHistory={() => setShowCompletedHistory((prev) => !prev)}
+                      onUndo={(task) => {
+                        void undoTask(task);
+                      }}
+                      onUndoHistory={(entry) => {
+                        void undoHistoryEntry(entry);
+                      }}
+                      busyTaskId={loggingTaskId}
+                      busyHistoryEventId={removingHistoryEventId}
+                      taskStreakById={dailyTaskStreakById}
+                      emptyStateText={copy.noCompletedByFilter}
+                    />
+                  ) : null}
+                </>
+              )}
+            </section>
           ) : activeQueue === 'today' ? (
             <>
               <section className="space-y-4">
@@ -4121,7 +4582,9 @@ export function TodayPage() {
                     {visibleOverdueTasks.length > 0 ? (
                       <QueueSection title={copy.overdue} count={visibleOverdueTasks.length} toneClassName="text-rose-200">
                         <div className="tm-task-list-grid">
-                          {visibleOverdueTasks.map((task) => renderExecutionCard(task, 'today', true))}
+                          {positionedOverdueTasks.map(({ item: task, position }) =>
+                            renderExecutionCard(task, 'today', position, true)
+                          )}
                         </div>
                       </QueueSection>
                     ) : null}
@@ -4129,7 +4592,9 @@ export function TodayPage() {
                     {visibleDueSoonTasks.length > 0 ? (
                       <QueueSection title={copy.dueSoonTitle} count={visibleDueSoonTasks.length}>
                         <div className="tm-task-list-grid">
-                          {visibleDueSoonTasks.map((task) => renderExecutionCard(task, 'today'))}
+                          {positionedDueSoonTasks.map(({ item: task, position }) =>
+                            renderExecutionCard(task, 'today', position)
+                          )}
                         </div>
                       </QueueSection>
                     ) : null}
@@ -4137,7 +4602,9 @@ export function TodayPage() {
                     {visibleTodayTasks.length > 0 ? (
                       <QueueSection title={copy.todayTitle} count={visibleTodayTasks.length}>
                         <div className="tm-task-list-grid">
-                          {visibleTodayTasks.map((task) => renderExecutionCard(task, 'today'))}
+                          {positionedTodayTasks.map(({ item: task, position }) =>
+                            renderExecutionCard(task, 'today', position)
+                          )}
                         </div>
                       </QueueSection>
                     ) : isTodayDoneForNow ? (
@@ -4208,7 +4675,9 @@ export function TodayPage() {
 
               {currentQueueTasks.length > 0 ? (
                 <div className="tm-task-list-grid">
-                  {currentQueueTasks.map((task) => renderExecutionCard(task, activeQueue))}
+                  {positionedCurrentQueueTasks.map(({ item: task, position }) =>
+                    renderExecutionCard(task, activeQueue, position)
+                  )}
                 </div>
               ) : hasSearchOrFilters ? (
                 <TaskEmptyState

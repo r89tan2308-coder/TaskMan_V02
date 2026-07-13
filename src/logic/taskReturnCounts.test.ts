@@ -9,14 +9,14 @@ const localIso = (year: number, month: number, day: number, hour = 0, minute = 0
 const BASE_TIMESTAMP = localIso(2026, 4, 17, 8, 0);
 
 const buildTask = (overrides: Partial<Task> & Pick<Task, 'id'>): Task => ({
-  id: overrides.id,
   title: overrides.title ?? overrides.id,
   bucket: 'today',
   rarity: 'common',
   periodicity: 'one-time',
   createdAt: BASE_TIMESTAMP,
   updatedAt: BASE_TIMESTAMP,
-  ...overrides
+  ...overrides,
+  id: overrides.id
 });
 
 const buildDoneEvent = (taskId: string, createdAt: string): LedgerEvent => ({

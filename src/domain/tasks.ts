@@ -10,6 +10,7 @@ export interface Task {
   id?: number;
   title: string;
   comment?: string;
+  completionReward?: string;
   skillTags?: string[];
   rarity: Rarity;
   periodicity: Periodicity;

@@ -205,6 +205,21 @@ describe('exportImportRepo', () => {
     });
   });
 
+  it('preserves task completionReward during backup validation and restore', async () => {
+    const task = makeTask({ completionReward: 'Watch a cartoon' });
+    const payload = makeBackupBundle({ tasks: [task] });
+    const validated = validateBackupImportPayload(payload);
+
+    expect(validated.data.tasks[0]).toMatchObject({
+      id: 'task-1',
+      completionReward: 'Watch a cartoon'
+    });
+
+    await replaceAllFromImport(payload as never);
+
+    expect(mockDb.db.tasks.bulkAdd).toHaveBeenCalledWith([task]);
+  });
+
   it('keeps minimal support for the legacy { meta, data } wrapper', async () => {
     const { meta, ...data } = makeBackupBundle();
 
@@ -212,6 +227,111 @@ describe('exportImportRepo', () => {
 
     expect(mockDb.db.transaction).toHaveBeenCalledTimes(1);
     expect(mockDb.db.tasks.bulkAdd).toHaveBeenCalledWith(data.tasks);
+  });
+
+  it('normalizes metadata-bearing legacy backups that predate projects and task buckets', async () => {
+    const { projects: _projects, ...payload } = makeBackupBundle({
+      tasks: [makeTask({ bucket: undefined })],
+      dailyLogs: [makeDailyLog({ deltaXp: 5 })]
+    });
+
+    const validated = validateBackupImportPayload(payload);
+
+    expect(validated.meta.schemaVersion).toBe(1);
+    expect(validated.data.projects).toEqual([]);
+    expect(validated.data.appMeta).toEqual({ interfaceTheme: 'classic' });
+    expect(validated.data.tasks[0].bucket).toBeTruthy();
+    expect(validated.data.dailyLogs[0].deltaXp).toBe(5);
+  });
+
+
+  it('rejects metadata-less collection roots before restore', async () => {
+    await expectInvalidImportToRejectBeforeRestore({
+      tasks: [],
+      rewards: [],
+      dailyLogs: [],
+      ledgerEvents: [],
+      appMeta: {}
+    });
+  });
+
+  it('rejects empty metadata-less JSON that previously cleared all tables', async () => {
+    await expectInvalidImportToRejectBeforeRestore({ tasks: [], rewards: [], ledgerEvents: [] });
+  });
+
+  it('rejects complete backups without metadata before restore', async () => {
+    const { meta: _meta, ...payload } = makeBackupBundle();
+    await expectInvalidImportToRejectBeforeRestore(payload);
+  });
+
+  it.each(['dailyLogs', 'appMeta'])(
+    'rejects backups missing mandatory %s before restore',
+    async (collection) => {
+      const payload = makeBackupBundle();
+      delete (payload as Record<string, unknown>)[collection];
+      await expectInvalidImportToRejectBeforeRestore(payload);
+    }
+  );
+
+  it('rejects daily logs without deltaXp before restore', async () => {
+    await expectInvalidImportToRejectBeforeRestore(
+      makeBackupBundle({ dailyLogs: [makeDailyLog({ deltaXp: undefined })] })
+    );
+  });
+
+  it('rejects an explicitly invalid data wrapper before restore', async () => {
+    await expectInvalidImportToRejectBeforeRestore({
+      meta: makeBackupBundle().meta,
+      data: null
+    });
+  });
+
+  it.each([
+    ['balance wheel', { balanceWheel: { segments: 'not-an-array' } }],
+    ['skills stats', { skillsStats: { characteristics: [], skills: 'not-an-array' } }],
+    ['external background URL', { handwrittenBackground: 'https://example.com/private.png' }],
+    ['injected background URL', { handwrittenBackground: 'data:image/png;base64,AA==") url(https://example.com)' }]
+  ])('rejects malformed known appMeta value: %s', async (_label, appMeta) => {
+    await expectInvalidImportToRejectBeforeRestore(makeBackupBundle({ appMeta }));
+  });
+
+  it('rejects prototype-sensitive appMeta keys', async () => {
+    const appMeta = JSON.parse('{"__proto__":{"polluted":true}}') as Record<string, unknown>;
+    await expectInvalidImportToRejectBeforeRestore(makeBackupBundle({ appMeta }));
+  });
+
+  it('preserves valid historical and unknown appMeta values', () => {
+    const appMeta = {
+      interfaceTheme: 'classic',
+      skillsLayout: { showAdvanced: true },
+      handwrittenBackground: 'data:image/png;base64,AA==',
+      futureFeatureSetting: { enabled: true }
+    };
+
+    const validated = validateBackupImportPayload(makeBackupBundle({ appMeta }));
+
+    expect(validated.data.appMeta).toEqual(appMeta);
+  });
+
+  it('accepts the known balance wheel shape', () => {
+    const balanceWheel = {
+      segments: [{ id: 'health', name: 'Health', score: 7 }]
+    };
+    const validated = validateBackupImportPayload(
+      makeBackupBundle({ appMeta: { balanceWheel } })
+    );
+    expect(validated.data.appMeta.balanceWheel).toEqual(balanceWheel);
+  });
+  it('rejects plan exports when they are loaded through backup restore', async () => {
+    await expect(
+      replaceAllFromImport({
+        schemaVersion: 1,
+        exportedAt: '2026-04-24T09:00:00.000Z',
+        projects: [],
+        tasks: []
+      } as never)
+    ).rejects.toThrow(/plan export/);
+    expectNoDestructiveWrites();
   });
 
   it('rejects missing collections before restore', async () => {
@@ -251,7 +371,19 @@ describe('exportImportRepo', () => {
   it.each([
     ['invalid task enum', { tasks: [makeTask({ bucket: 'later' })] }],
     ['invalid reward number', { rewards: [makeReward({ cost: Number.NaN })] }],
+    ['zero reward cost', { rewards: [makeReward({ cost: 0 })] }],
+    ['fractional reward cost', { rewards: [makeReward({ cost: 1.5 })] }],
+    ['unsafe reward cost', { rewards: [makeReward({ cost: Number.MAX_SAFE_INTEGER + 1 })] }],
+    ['negative reward cost', { rewards: [makeReward({ cost: -10 })] }],
+    ['zero reward cooldown', { rewards: [makeReward({ cooldownHours: 0 })] }],
+    ['fractional task quota', { tasks: [makeTask({ quota: { count: 0.5, per: 'week' } })] }],
+    ['negative task reminder', { tasks: [makeTask({ deadline: updatedAt, reminder: { offsetMinutes: -5 } })] }],
+    ['task reminder without deadline', { tasks: [makeTask({ reminder: { offsetMinutes: 5 } })] }],
+    ['zero task xp', { tasks: [makeTask({ xpOverride: 0 })] }],
     ['invalid daily log date', { dailyLogs: [makeDailyLog({ date: '2026-02-31' })] }],
+    ['fractional task xp', { tasks: [makeTask({ xpOverride: 1.5 })] }],
+    ['fractional task progress', { tasks: [makeTask({ progressValue: 1.5 })] }],
+    ['zero project bonus', { projects: [makeProject({ completionBonusXp: 0 })] }],
     ['invalid ledger date', { ledgerEvents: [makeLedgerEvent({ createdAt: 'not-a-date' })] }]
   ])('rejects %s before restore', async (_label, override) => {
     await expectInvalidImportToRejectBeforeRestore(makeBackupBundle(override));

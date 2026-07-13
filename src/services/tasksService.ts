@@ -58,6 +58,7 @@ const isDuplicateTask = (task: Task, input: CreateTaskInput, nowMs: number) => {
     (task.xpOverride ?? null) === (input.xpOverride ?? null) &&
     (task.deadline ?? null) === (input.deadline ?? null) &&
     normalizeText(task.comment) === normalizeText(input.comment) &&
+    normalizeText(task.completionReward) === normalizeText(input.completionReward) &&
     Boolean(task.progressEnabled) === Boolean(input.progressEnabled) &&
     (task.progressValue ?? null) === (input.progressValue ?? null) &&
     normalizeTags(task.skillTags) === normalizeTags(input.skillTags) &&
@@ -77,6 +78,7 @@ export interface CreateTaskInput {
   reminder?: TaskReminder;
   xpOverride?: number;
   comment?: string;
+  completionReward?: string;
   projectId?: string | null;
   checklist?: TaskChecklistItem[];
   skillTags?: string[];
@@ -98,12 +100,6 @@ export async function createTask(input: CreateTaskInput): Promise<string> {
   const existingTasks = await repoListTasks();
   const duplicate = existingTasks.find((task) => isDuplicateTask(task, normalizedInput, nowMs));
   if (duplicate) {
-    console.warn('[tasksService.createTask] Duplicate prevented', {
-      existingTaskId: duplicate.id,
-      title: normalizedInput.title,
-      periodicity: normalizedInput.periodicity,
-      rarity: normalizedInput.rarity
-    });
     return duplicate.id;
   }
   const bucket = suggestTaskBucket({

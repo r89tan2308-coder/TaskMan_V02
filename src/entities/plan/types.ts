@@ -14,6 +14,7 @@ export interface PlanExportTask {
   dueDate: string | null;
   periodicity: Periodicity;
   note?: string;
+  completionReward?: string;
   rarity: Rarity;
   value: number;
   status: 'open';
@@ -40,6 +41,7 @@ export interface PlanImportTaskInput {
   dueDate: string | null;
   periodicity: Periodicity;
   note?: string;
+  completionReward?: string;
   rarity: Rarity;
   value: number;
 }
@@ -73,6 +75,7 @@ export interface PlanImportTaskPreview {
   dueDate: string | null;
   periodicity: Periodicity;
   note?: string;
+  completionReward?: string;
   rarity: Rarity;
   value: number;
   exactDuplicate: boolean;

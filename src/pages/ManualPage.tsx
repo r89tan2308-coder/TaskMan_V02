@@ -54,7 +54,7 @@ const getManualSections = (locale: AppLocale): ManualSection[] => {
           'The top summary shows how the day is going and the nearest pinned reward progress.',
           'Tasks are organized into Today, Inbox, Next, and Backlog. You can change the queue when creating or editing a task.',
           'Upcoming deadlines can appear in the main day layer without changing the original queue.',
-          'New tasks support rarity, repetition, due date, reminder offset, checklist, progress, skill tags, project, and queue.',
+          'New tasks support rarity, repetition, due date, checklist, progress, skill tags, project, and queue.',
           'Task cards can be completed, skipped, restored, edited, exported to calendar, moved, or deleted.'
         ]
       },
@@ -148,7 +148,7 @@ const getManualSections = (locale: AppLocale): ManualSection[] => {
       'Вверху находится summary-блок Как идёт день и отдельная карточка ближайшей награды с прогрессом по XP.',
       'Задачи распределяются по очередям Today, Inbox, Next и Backlog. Очередь можно менять при создании и редактировании задачи.',
       'Если дедлайн подходит, задача автоматически подмешивается в главный слой дня без смены исходной очереди. Для ближайших дедлайнов есть отдельная секция Скоро дедлайн.',
-      'Новая задача поддерживает редкость, повторение, дедлайн, смещение напоминания, чеклист, прогресс, теги навыков, проект и ручной выбор очереди.',
+      'Новая задача поддерживает редкость, повторение, дедлайн, чеклист, прогресс, теги навыков, проект и ручной выбор очереди.',
       'Повторение задачи: ежедневно, раз в неделю, раз в месяц, раз в год и разово.',
       'Недельная задача повторяется по дню недели дедлайна. Если поставить дедлайн на вторник, задача будет повторяться по вторникам.',
       'Есть поиск, фильтр по типу повторения и сортировка. Ручная сортировка работает перетаскиванием.',
@@ -242,7 +242,7 @@ const getManualSections = (locale: AppLocale): ManualSection[] => {
     title: 'Settings',
     summary: 'Настройки интерфейса, данных и служебных действий.',
     items: [
-      'В разделе Interface можно переключать темы Classic, Retro и Рукописный.',
+      'В разделе Interface можно переключать темы Classic, Retro, Рукописный и HUD.',
       'Для рукописной темы можно загрузить собственный фон и удалить его.',
       'В разделе XP можно вручную отредактировать текущий баланс.',
       'Кнопка обновления приложения проверяет наличие новой версии.',

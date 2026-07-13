@@ -16,27 +16,51 @@ const DAILY_LOG_COPY = {
     loading: 'Загрузка...',
     noTasks: 'Нет задач для логирования.',
     noEntries: 'Записей пока нет.',
-    invalidDate: 'Укажите корректную дату и время события.'
+    invalidDate: 'Укажите корректную дату и время события.',
+    yesterday: 'Вчера',
+    logBackdated: 'Записывать событие задним числом',
+    now: 'Сейчас',
+    customDateHint: 'Отметки пойдут в аналитику по выбранной дате.',
+    defaultDateHint: 'По умолчанию отметки записываются текущим временем.',
+    deletedTask: 'Удаленная задача',
+    doneCount: (count: number) => `Сделано: ${count}`,
+    missedCount: (count: number) => `Пропущено: ${count}`,
+    periodicityLabels: {
+      daily: 'Ежедневно',
+      weekly: 'Раз в неделю',
+      'one-time': 'Разово',
+      monthly: 'Раз в месяц',
+      yearly: 'Раз в год'
+    }
   },
   en: {
     title: 'Daily Log',
     back: 'Back to Settings',
     today: 'Today',
+    yesterday: 'Yesterday',
     history: 'History',
     loading: 'Loading...',
     noTasks: 'No tasks to log.',
     noEntries: 'No entries yet.',
-    invalidDate: 'Enter a valid event date and time.'
+    invalidDate: 'Enter a valid event date and time.',
+    logBackdated: 'Log event on a custom date',
+    now: 'Now',
+    customDateHint: 'Entries will count in analytics for the selected date.',
+    defaultDateHint: 'By default, entries use the current time.',
+    deletedTask: 'Deleted task',
+    doneCount: (count: number) => `Done: ${count}`,
+    missedCount: (count: number) => `Missed: ${count}`,
+    periodicityLabels: {
+      daily: 'Daily',
+      weekly: 'Weekly',
+      'one-time': 'One-time',
+      monthly: 'Monthly',
+      yearly: 'Yearly'
+    }
   }
 } satisfies Record<AppLocale, unknown>;
 
-const PERIODICITY_LABELS: Record<Task['periodicity'], string> = {
-  daily: 'Ежедневно',
-  weekly: 'Раз в неделю',
-  'one-time': 'Разово',
-  monthly: 'Раз в месяц',
-  yearly: 'Раз в год'
-};
+type DailyLogCopy = (typeof DAILY_LOG_COPY)[AppLocale];
 
 const pad2 = (value: number) => value.toString().padStart(2, '0');
 const toLocalInputValue = (date: Date) =>
@@ -81,7 +105,7 @@ const formatDateLabel = (value: string) => {
   return `${day}.${month}.${year}`;
 };
 
-const formatDayHeading = (value: string) => {
+const formatDayHeading = (value: string, copy: DailyLogCopy) => {
   const parts = value.split('-').map(Number);
   if (parts.length !== 3 || parts.some(Number.isNaN)) return value;
   const [year, month, day] = parts;
@@ -90,8 +114,8 @@ const formatDayHeading = (value: string) => {
   const yesterday = new Date();
   yesterday.setDate(today.getDate() - 1);
   const label = formatDateLabel(value);
-  if (isSameLocalDate(date, today)) return `Сегодня · ${label}`;
-  if (isSameLocalDate(date, yesterday)) return `Вчера · ${label}`;
+  if (isSameLocalDate(date, today)) return `${copy.today} · ${label}`;
+  if (isSameLocalDate(date, yesterday)) return `${copy.yesterday} · ${label}`;
   return label;
 };
 
@@ -187,7 +211,7 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
         if (status === 'missed') missedCount += 1;
         items.push({
           key: `${dateKey}-${taskId}`,
-          title: task?.title ?? 'Удаленная задача',
+          title: task?.title ?? copy.deletedTask,
           periodicity: task?.periodicity,
           rarity: task?.rarity,
           status,
@@ -198,7 +222,7 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
       items.sort((left, right) => right.eventTime - left.eventTime);
       days.push({
         dateKey,
-        label: formatDayHeading(dateKey),
+        label: formatDayHeading(dateKey, copy),
         totalXp,
         doneCount,
         missedCount,
@@ -207,7 +231,7 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
     }
 
     return days.sort((a, b) => (a.dateKey < b.dateKey ? 1 : -1));
-  }, [events, tasksById]);
+  }, [copy, events, tasksById]);
 
   const setLogDateToNow = () => {
     setCustomLogDateInput(toLocalInputValue(new Date()));
@@ -258,7 +282,7 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
                   onChange={(event) => setUseCustomLogDate(event.target.checked)}
                   className="h-4 w-4 accent-amber-500"
                 />
-                Записывать событие задним числом
+                {copy.logBackdated}
               </label>
               {useCustomLogDate ? (
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -273,14 +297,14 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
                     onClick={setLogDateToNow}
                     className="tm-button tm-button-ghost tm-button-sm"
                   >
-                    Сейчас
+                    {copy.now}
                   </button>
                 </div>
               ) : null}
               <p className="text-xs text-amber-200/70">
                 {useCustomLogDate
-                  ? 'Отметки пойдут в аналитику по выбранной дате.'
-                  : 'По умолчанию отметки записываются текущим временем.'}
+                  ? copy.customDateHint
+                  : copy.defaultDateHint}
               </p>
             </div>
             {loading ? (
@@ -299,7 +323,7 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
                       <div>
                         <p className="text-amber-50 font-semibold">{task.title}</p>
                         <p className="text-xs text-amber-200/80">
-                          {PERIODICITY_LABELS[task.periodicity]} · {task.rarity}
+                          {copy.periodicityLabels[task.periodicity]} · {task.rarity}
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
@@ -341,7 +365,7 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
                       <div>
                         <p className="tm-history-date">{day.label}</p>
                         <p className="tm-history-meta">
-                          ✓ Сделано: {day.doneCount} · ✕ Пропущено: {day.missedCount}
+                          ✓ {copy.doneCount(day.doneCount)} · ✕ {copy.missedCount(day.missedCount)}
                         </p>
                       </div>
                       <p className="tm-history-meta">XP: {formatXp(day.totalXp)}</p>
@@ -355,11 +379,11 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
                             </p>
                             {item.periodicity ? (
                               <p className="tm-history-meta">
-                                {PERIODICITY_LABELS[item.periodicity]}
+                                {copy.periodicityLabels[item.periodicity]}
                                 {item.rarity ? ` · ${item.rarity}` : ''}
                               </p>
                             ) : (
-                              <p className="tm-history-meta">Удаленная задача</p>
+                              <p className="tm-history-meta">{copy.deletedTask}</p>
                             )}
                           </div>
                           <span

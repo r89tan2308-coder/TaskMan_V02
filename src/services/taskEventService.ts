@@ -1,3 +1,4 @@
+import { db } from '../db';
 import { addEvent, listEvents } from '../db/repositories/ledgerRepo';
 import { getProject as repoGetProject, updateProject as repoUpdateProject } from '../db/repositories/projectsRepo';
 import { getTask as repoGetTask, listTasks as repoListTasks } from '../db/repositories/tasksRepo';
@@ -124,10 +125,13 @@ export async function logTaskEvent(
 ): Promise<LoggedTaskEventResult> {
   const createdAt = toIsoTimestamp(occurredAt);
   const event = buildTaskEvent(task, eventType, createdAt);
-  await addEvent(event);
+  let projectBonus: ProjectCompletionBonusAward | null = null;
 
-  const projectBonus =
-    eventType === 'TASK_DONE' ? await maybeAwardProjectCompletionBonus(task, createdAt) : null;
+  await db.transaction('rw', [db.tasks, db.projects, db.ledgerEvents], async () => {
+    await addEvent(event);
+    projectBonus =
+      eventType === 'TASK_DONE' ? await maybeAwardProjectCompletionBonus(task, createdAt) : null;
+  });
 
   scheduleAppBadgeRefresh();
   return { event, projectBonus };

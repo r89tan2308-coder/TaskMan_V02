@@ -41,7 +41,7 @@ export const IMPORT_EXPORT_GUIDE: Record<AppLocale, ImportExportGuide> = {
 - dueDate: YYYY-MM-DD или null.
 - periodicity: daily, weekly, monthly, yearly или one-time.
 - rarity: common, rare, epic или legendary.
-- value: положительное число XP.
+- value: положительное целое число XP.
 - Не добавляй поля, которых нет в формате.`,
     planImportGuideItems: [
       'Экспорт плана выгружает только открытые задачи и активные проекты. Этот файл удобно отправлять нейронке как контекст.',
@@ -90,7 +90,7 @@ Rules:
 - dueDate: YYYY-MM-DD or null.
 - periodicity: daily, weekly, monthly, yearly, or one-time.
 - rarity: common, rare, epic, or legendary.
-- value: a positive XP number.
+- value: a positive whole XP number.
 - Do not add fields that are not in the format.`,
     planImportGuideItems: [
       'Export in Planning downloads only open tasks and active projects. Use that file as context for an AI assistant.',

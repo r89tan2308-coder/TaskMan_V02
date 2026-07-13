@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
 
 type DialogTone = 'default' | 'danger';
@@ -150,7 +151,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!currentDialog) return;
     const frameId = window.requestAnimationFrame(() => {
-      confirmButtonRef.current?.focus();
+      confirmButtonRef.current?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frameId);
   }, [currentDialog]);
@@ -173,61 +174,62 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
   const themeClassName = currentDialog ? getPortalThemeClassName() : '';
   const titleId = currentDialog ? `tm-service-dialog-title-${currentDialog.id}` : undefined;
   const messageId = currentDialog ? `tm-service-dialog-message-${currentDialog.id}` : undefined;
+  const dialog = currentDialog ? (
+    <div
+      className="tm-service-dialog-overlay"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && isConfirm) {
+          settleDialog(false);
+        }
+      }}
+    >
+      <section
+        className={`tm-service-dialog tm-panel ${themeClassName} ${
+          currentDialog.tone === 'danger' ? 'tm-service-dialog-danger' : ''
+        }`}
+        role={isConfirm ? 'alertdialog' : 'dialog'}
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={messageId}
+      >
+        <div className="tm-service-dialog-copy">
+          <h2 id={titleId} className="tm-service-dialog-title tm-title">
+            {title}
+          </h2>
+          <p id={messageId} className="tm-service-dialog-message">
+            {currentDialog.message}
+          </p>
+        </div>
+        <div className="tm-service-dialog-actions">
+          {isConfirm ? (
+            <button
+              type="button"
+              className="tm-button tm-button-ghost"
+              onClick={() => settleDialog(false)}
+            >
+              {cancelLabel}
+            </button>
+          ) : null}
+          <button
+            ref={confirmButtonRef}
+            type="button"
+            className={`tm-button ${
+              currentDialog.tone === 'danger' ? 'tm-button-danger' : 'tm-button-primary'
+            }`}
+            onClick={() => settleDialog(true)}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </section>
+    </div>
+  ) : null;
 
   return (
     <>
       {children}
-      {currentDialog ? (
-        <div
-          className="tm-service-dialog-overlay"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && isConfirm) {
-              settleDialog(false);
-            }
-          }}
-        >
-          <section
-            className={`tm-service-dialog tm-panel ${themeClassName} ${
-              currentDialog.tone === 'danger' ? 'tm-service-dialog-danger' : ''
-            }`}
-            role={isConfirm ? 'alertdialog' : 'dialog'}
-            aria-modal="true"
-            aria-labelledby={titleId}
-            aria-describedby={messageId}
-          >
-            <div className="tm-service-dialog-copy">
-              <h2 id={titleId} className="tm-service-dialog-title tm-title">
-                {title}
-              </h2>
-              <p id={messageId} className="tm-service-dialog-message">
-                {currentDialog.message}
-              </p>
-            </div>
-            <div className="tm-service-dialog-actions">
-              {isConfirm ? (
-                <button
-                  type="button"
-                  className="tm-button tm-button-ghost"
-                  onClick={() => settleDialog(false)}
-                >
-                  {cancelLabel}
-                </button>
-              ) : null}
-              <button
-                ref={confirmButtonRef}
-                type="button"
-                className={`tm-button ${
-                  currentDialog.tone === 'danger' ? 'tm-button-danger' : 'tm-button-primary'
-                }`}
-                onClick={() => settleDialog(true)}
-              >
-                {confirmLabel}
-              </button>
-            </div>
-          </section>
-        </div>
-      ) : null}
+      {dialog && typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog}
     </>
   );
 }
