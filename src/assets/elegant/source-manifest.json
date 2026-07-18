@@ -1,0 +1,131 @@
+{
+  "sitesProject": {
+    "slug": "task-manager-reissue",
+    "version": 6,
+    "liveUrl": "https://task-manager-reissue.endrewster.chatgpt.site/",
+    "sourceBundleUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js",
+    "styleBundleUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/index-A1VNb-Fm.css",
+    "sourceCommit": "a0b0a3d612caa0f401bb71f9d01e389c957664d7"
+  },
+  "icons": [
+    {
+      "name": "calendar",
+      "file": "icons/calendar.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "chart",
+      "file": "icons/chart.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "folder",
+      "file": "icons/folder.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "settings",
+      "file": "icons/settings.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "plus",
+      "file": "icons/plus.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "search",
+      "file": "icons/search.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "filter",
+      "file": "icons/filter.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "flame",
+      "file": "icons/flame.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "more",
+      "file": "icons/more.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "close",
+      "file": "icons/close.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    },
+    {
+      "name": "check",
+      "file": "icons/check.svg",
+      "sourceUrl": "https://task-manager-reissue.endrewster.chatgpt.site/assets/page-2f_sjOJU.js"
+    }
+  ],
+  "fonts": [
+    {
+      "family": "Elegant Geist",
+      "file": "fonts/geist-ff2310f5.woff2",
+      "subset": "cyrillic-ext"
+    },
+    {
+      "family": "Elegant Geist",
+      "file": "fonts/geist-875ccdd4.woff2",
+      "subset": "cyrillic"
+    },
+    {
+      "family": "Elegant Geist",
+      "file": "fonts/geist-52306abf.woff2",
+      "subset": "vietnamese"
+    },
+    {
+      "family": "Elegant Geist",
+      "file": "fonts/geist-001175b1.woff2",
+      "subset": "latin-ext"
+    },
+    {
+      "family": "Elegant Geist",
+      "file": "fonts/geist-98bbbccb.woff2",
+      "subset": "latin"
+    },
+    {
+      "family": "Elegant Geist Mono",
+      "file": "fonts/geist-mono-f6b33328.woff2",
+      "subset": "cyrillic-ext"
+    },
+    {
+      "family": "Elegant Geist Mono",
+      "file": "fonts/geist-mono-44e03052.woff2",
+      "subset": "cyrillic"
+    },
+    {
+      "family": "Elegant Geist Mono",
+      "file": "fonts/geist-mono-0638449e.woff2",
+      "subset": "symbols"
+    },
+    {
+      "family": "Elegant Geist Mono",
+      "file": "fonts/geist-mono-971fb274.woff2",
+      "subset": "vietnamese"
+    },
+    {
+      "family": "Elegant Geist Mono",
+      "file": "fonts/geist-mono-44745446.woff2",
+      "subset": "latin-ext"
+    },
+    {
+      "family": "Elegant Geist Mono",
+      "file": "fonts/geist-mono-013b2f2f.woff2",
+      "subset": "latin"
+    }
+  ],
+  "reusedStyleSystems": [
+    "Onyx Editorial palette",
+    "material card layers",
+    "bronze button states",
+    "multilayer day dial",
+    "mobile navigation material"
+  ]
+}

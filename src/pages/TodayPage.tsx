@@ -5,10 +5,14 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type DragEvent,
   type ReactNode
 } from 'react';
 import { createPortal } from 'react-dom';
+import dayRing25 from '../assets/classic-today/day-ring-25.webp';
+import dayRing50 from '../assets/classic-today/day-ring-50.webp';
+import dayRing75 from '../assets/classic-today/day-ring-75.webp';
 import { showAppAlert, showAppConfirm } from '../components/AppDialog';
 import { TaskEditorModal } from '../components/TaskEditorModal';
 import { Project } from '../entities/project/types';
@@ -218,6 +222,27 @@ const TODAY_COPY = {
     rewardUnlocked: 'Награда уже открыта',
     rewardEmptyHint: 'Добавь награду, и здесь сразу появится ближайшая цель с прогрессом.',
     currentXp: (xp: number) => `Сейчас у тебя ${xp} XP`,
+    elegant: {
+      todayTitle: 'Сегодня',
+      dayPlan: 'План на день',
+      completed: 'Выполнено',
+      dayPercent: (percent: number) => `${percent}% дня`,
+      dayProgressAria: (completed: number, total: number, percent: number, remaining: number, overdue: number) =>
+        `Выполнено ${completed} из ${total}, ${percent}% дня. Осталось ${remaining}${overdue > 0 ? `, просрочено ${overdue}` : ''}.`,
+      rewardKickerUnlocked: 'Награда открыта',
+      rewardKickerNext: 'Следующая награда',
+      rewardKickerEmpty: 'Зал наград',
+      rewardStatusReady: 'Готово',
+      rewardStatusProgress: (xp: number) => `${xp} XP до открытия`,
+      rewardStatusLocked: (xp: number) => `Нужно ${xp} XP`,
+      rewardStatusEmpty: 'Не выбрана',
+      rewardActionClaim: 'Забрать награду',
+      rewardActionOpen: 'Открыть награды',
+      rewardActionSelect: 'Выбрать награду',
+      rewardEmptyHint: 'Выбери небольшую награду, к которой приятно двигаться сегодня.',
+      rewardUnlockedHint: 'Ты заработал её. Осталось только забрать.',
+      rewardProgressHint: 'Каждая закрытая задача приближает момент награды.'
+    },
     progress: 'Прогресс',
     skills: 'Навыки',
     skillSeparatorHint: 'Через запятую.',
@@ -408,6 +433,27 @@ const TODAY_COPY = {
     rewardUnlocked: 'Reward already unlocked',
     rewardEmptyHint: 'Add a reward and the nearest goal will appear here with progress.',
     currentXp: (xp: number) => `You have ${xp} XP now`,
+    elegant: {
+      todayTitle: 'Today',
+      dayPlan: 'Day plan',
+      completed: 'Completed',
+      dayPercent: (percent: number) => `${percent}% of day`,
+      dayProgressAria: (completed: number, total: number, percent: number, remaining: number, overdue: number) =>
+        `${completed} of ${total} completed, ${percent}% of day. ${remaining} remaining${overdue > 0 ? `, ${overdue} overdue` : ''}.`,
+      rewardKickerUnlocked: 'Reward unlocked',
+      rewardKickerNext: 'Next reward',
+      rewardKickerEmpty: 'Reward hall',
+      rewardStatusReady: 'Ready',
+      rewardStatusProgress: (xp: number) => `${xp} XP to unlock`,
+      rewardStatusLocked: (xp: number) => `${xp} XP needed`,
+      rewardStatusEmpty: 'Not selected',
+      rewardActionClaim: 'Claim reward',
+      rewardActionOpen: 'Open rewards',
+      rewardActionSelect: 'Choose reward',
+      rewardEmptyHint: 'Choose a small reward that feels good to work toward today.',
+      rewardUnlockedHint: 'You earned it. All that remains is to claim it.',
+      rewardProgressHint: 'Every completed task brings the reward closer.'
+    },
     progress: 'Progress',
     skills: 'Skills',
     skillSeparatorHint: 'Separate with commas.',
@@ -563,6 +609,7 @@ const DEBUG_COUNTS = false;
 const getPortalThemeClassName = () => {
   if (typeof document === 'undefined') return '';
   const appRoot = document.querySelector('.tm-app');
+  if (appRoot?.classList.contains('tm-theme-elegant')) return 'tm-theme-elegant';
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
   if (appRoot?.classList.contains('tm-theme-hud')) return 'tm-theme-hud';
   return appRoot?.classList.contains('tm-theme-handwritten') ? 'tm-theme-handwritten' : '';
@@ -592,6 +639,10 @@ const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
   typeof window.matchMedia === 'function' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+interface TodayPageProps {
+  onOpenRewards?: () => void;
+}
 
 const isSameLocalDate = (left: Date, right: Date) =>
   left.getFullYear() === right.getFullYear() &&
@@ -905,6 +956,15 @@ const getReminderDate = (deadline: Date | null, offsetMinutes?: number) => {
 
 const getDateTimeLocale = (locale: AppLocale) => (locale === 'ru' ? 'ru-RU' : 'en-US');
 
+const formatTodayHeroDate = (locale: AppLocale, date = new Date()) => {
+  const value = date.toLocaleDateString(getDateTimeLocale(locale), {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long'
+  });
+  return value.charAt(0).toLocaleUpperCase(getDateTimeLocale(locale)) + value.slice(1);
+};
+
 const formatDeadline = (value?: string | Date | null, locale: AppLocale = 'ru') => {
   if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);
@@ -1083,6 +1143,14 @@ function TaskProgressControls({
 
 const getTaskValue = (task: Task) =>
   typeof task.xpOverride === 'number' ? task.xpOverride : xpForTask(task);
+
+const getTaskValueToneClass = (taskValue: number) => {
+  const normalized = Math.max(1, Math.min(10, Math.round(taskValue)));
+  if (normalized >= 9) return 'tm-task-value-legendary';
+  if (normalized >= 7) return 'tm-task-value-epic';
+  if (normalized >= 4) return 'tm-task-value-rare';
+  return 'tm-task-value-common';
+};
 
 const getCompletionRewardText = (task: Task) => task.completionReward?.trim() ?? '';
 
@@ -1644,7 +1712,8 @@ function TaskCard({
   const quotaReached = Boolean(quotaStatus?.reached);
   const quotaPeriodLabel = quotaStatus?.per === 'month' ? copy.month : copy.week;
   const showDetails = !hasChecklist || expanded;
-  const titleClassName = `tm-task-title tm-task-title-rarity ${
+  const taskValueToneClass = getTaskValueToneClass(taskValue);
+  const titleClassName = `tm-task-title tm-task-title-rarity ${taskValueToneClass} ${
     expanded ? 'whitespace-normal break-words' : 'whitespace-normal break-words sm:truncate'
   }`;
   const handleToggle = () => {
@@ -1870,6 +1939,7 @@ function OverdueTaskCard({
   const copy = TODAY_COPY[locale];
   const rarityStyle = RARITY_STYLES[task.rarity] ?? RARITY_STYLES.common;
   const taskValue = getTaskValue(task);
+  const taskValueToneClass = getTaskValueToneClass(taskValue);
   const deadlineDate = getCurrentPeriodDeadline(task);
   const deadlineLabel = formatDeadline(deadlineDate, locale);
   const reminderDate = getReminderDate(deadlineDate, task.reminder?.offsetMinutes);
@@ -1926,7 +1996,9 @@ function OverdueTaskCard({
                 {expanded ? 'v' : '>'}
               </button>
             ) : null}
-          <p className="tm-task-title tm-task-title-rarity flex-1">{task.title}</p>
+          <p className={`tm-task-title tm-task-title-rarity ${taskValueToneClass} flex-1`}>
+            {task.title}
+          </p>
           </div>
           {hasChecklist ? (
             <div className="mt-1">
@@ -2076,7 +2148,7 @@ function TaskEmptyState({
 }) {
   return (
     <div className="tm-card px-4 py-4 space-y-1">
-      <p className="tm-task-title text-base">{title}</p>
+      <p className="tm-task-title tm-task-value-common text-base">{title}</p>
       <p className="text-sm text-amber-200/70">{text}</p>
     </div>
   );
@@ -2095,7 +2167,7 @@ function QueueSection({
 }) {
   return (
     <section className="space-y-3">
-      <div className="flex items-center gap-3">
+      <div className="tm-queue-section-header flex items-center gap-3">
         <h3 className={`text-lg font-semibold ${toneClassName}`}>{title}</h3>
         <span
           className={
@@ -2167,53 +2239,117 @@ const formatTaskStreakLabel = (
 function TodayRewardStrip({
   xp,
   nextReward,
-  highlighted
+  highlighted,
+  onOpenRewards
 }: {
   xp: number;
   nextReward: Reward | null;
   highlighted?: boolean;
+  onOpenRewards?: () => void;
 }) {
   const { locale } = useLocale();
   const copy = TODAY_COPY[locale];
   const rewardProgressPercent = nextReward ? getRewardProgressPercent(xp, nextReward.cost) : 0;
   const rewardProgressValue = nextReward ? Math.min(xp, nextReward.cost) : 0;
   const remainingXp = nextReward ? Math.max(nextReward.cost - xp, 0) : 0;
+  const rewardState =
+    !nextReward
+      ? 'empty'
+      : remainingXp === 0
+      ? 'unlocked'
+      : rewardProgressValue > 0
+      ? 'progress'
+      : 'locked';
+  const rewardKicker =
+    rewardState === 'unlocked'
+      ? copy.elegant.rewardKickerUnlocked
+      : nextReward
+      ? copy.elegant.rewardKickerNext
+      : copy.elegant.rewardKickerEmpty;
+  const rewardStatusLabel =
+    rewardState === 'unlocked'
+      ? copy.elegant.rewardStatusReady
+      : rewardState === 'progress'
+      ? copy.elegant.rewardStatusProgress(remainingXp)
+      : rewardState === 'locked'
+      ? copy.elegant.rewardStatusLocked(nextReward?.cost ?? 0)
+      : copy.elegant.rewardStatusEmpty;
+  const rewardActionLabel =
+    rewardState === 'unlocked'
+      ? copy.elegant.rewardActionClaim
+      : nextReward
+      ? copy.elegant.rewardActionOpen
+      : copy.elegant.rewardActionSelect;
 
   return (
     <section
-      className={`tm-panel-soft tm-summary-panel tm-today-reward-strip tm-today-reward-card ${
+      className={[
+        'tm-panel-soft tm-summary-panel tm-today-reward-strip tm-today-reward-card',
+        `tm-today-reward-state-${rewardState}`,
         highlighted ? 'tm-today-reward-strip-active' : ''
-      }`}
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      data-reward-state={rewardState}
     >
       <div className="tm-today-summary-header">
         <div className="min-w-0">
+          <p className="tm-today-reward-kicker tm-elegant-reward-only">{rewardKicker}</p>
           <h2 className="text-lg font-semibold tm-title tm-today-reward-title">
             {nextReward ? nextReward.name : copy.rewardNotSelected}
           </h2>
         </div>
         {nextReward ? (
-          <p className="tm-today-reward-remaining tm-today-reward-header-remaining">
+          <p className="tm-today-reward-remaining tm-today-reward-header-remaining tm-legacy-reward-only">
             {remainingXp > 0 ? copy.rewardRemaining(remainingXp) : copy.rewardUnlocked}
           </p>
         ) : null}
+        <p className="tm-today-reward-state-label tm-elegant-reward-only">
+          {rewardStatusLabel}
+        </p>
       </div>
+
       {nextReward ? (
-        <>
+        <div className="tm-today-reward-progress">
           <div className="tm-today-reward-meta">
             <p className="tm-today-reward-progress-value">
               {rewardProgressValue} / {nextReward.cost} XP
             </p>
           </div>
           <RewardProgressBar value={rewardProgressPercent} />
-        </>
-      ) : (
-        <div className="space-y-2">
-          <p className="tm-today-reward-remaining">
-            {copy.rewardEmptyHint}
-          </p>
-          <p className="tm-today-reward-subline">{copy.currentXp(xp)}</p>
         </div>
+      ) : (
+        <>
+          <div className="space-y-2 tm-legacy-reward-only">
+            <p className="tm-today-reward-remaining">{copy.rewardEmptyHint}</p>
+            <p className="tm-today-reward-subline">{copy.currentXp(xp)}</p>
+          </div>
+          <p className="tm-today-reward-remaining tm-elegant-reward-only">
+            {copy.elegant.rewardEmptyHint}
+          </p>
+        </>
       )}
+
+      <div className="tm-today-reward-footer tm-elegant-reward-footer">
+        <p className="tm-today-reward-subline">
+          {nextReward
+            ? rewardState === 'unlocked'
+              ? copy.elegant.rewardUnlockedHint
+              : copy.elegant.rewardProgressHint
+            : copy.currentXp(xp)}
+        </p>
+        <button
+          type="button"
+          onClick={onOpenRewards}
+          className={
+            'tm-button tm-button-sm tm-today-reward-action ' +
+            (rewardState === 'unlocked' ? 'tm-button-gold' : 'tm-button-ghost')
+          }
+          disabled={!onOpenRewards}
+        >
+          {rewardActionLabel}
+        </button>
+      </div>
     </section>
   );
 }
@@ -2569,6 +2705,7 @@ function ExecutionTaskCard({
   const copy = TODAY_COPY[locale];
   const rarityStyle = RARITY_STYLES[task.rarity] ?? RARITY_STYLES.common;
   const taskValue = getTaskValue(task);
+  const taskValueToneClass = getTaskValueToneClass(taskValue);
   const deadlineDate = overdue ? getCurrentPeriodDeadline(task) : getNextDeadlineDate(task);
   const deadlineLabel = formatDeadline(deadlineDate, locale);
   const overdueLabel = overdue ? formatOverdueLabel(deadlineDate, new Date(), copy.relativeTime) : null;
@@ -2704,7 +2841,9 @@ function ExecutionTaskCard({
       ref={cardRef}
       className={`tm-card tm-task-card-shell ${menuOpen ? 'tm-task-card-shell-menu-open' : ''} ${
         completing ? 'tm-task-card-shell-completing' : ''
-      } ${dragging ? 'tm-dragging' : ''} ${dragOver ? 'tm-drag-over' : ''} ${rarityStyle.accent} border-l-4 ${rarityStyle.border} px-3 py-2.5 sm:px-3.5 flex flex-col gap-2.5`}
+      } ${dragging ? 'tm-dragging' : ''} ${dragOver ? 'tm-drag-over' : ''} ${
+        overdue ? 'tm-task-card-overdue' : ''
+      } ${rarityStyle.accent} border-l-4 ${rarityStyle.border} px-3 py-2.5 sm:px-3.5 flex flex-col gap-2.5`}
       onDragOver={(event) => onDragOver(event, task.id)}
       onDrop={(event) => onDrop(event, task.id)}
     >
@@ -2729,7 +2868,9 @@ function ExecutionTaskCard({
               }
             >
               <span className="tm-task-order-number">{displayPosition}</span>
-              <span className="tm-task-title tm-task-title-rarity min-w-0 flex-1 whitespace-normal break-words">
+              <span
+                className={`tm-task-title tm-task-title-rarity ${taskValueToneClass} min-w-0 flex-1 whitespace-normal break-words`}
+              >
                 {task.title}
               </span>
             </button>
@@ -2797,7 +2938,7 @@ function ExecutionTaskCard({
             </p>
           ) : null}
           {task.periodicity === 'daily' && streakLabel ? (
-            <p className="text-xs text-emerald-200/75">{streakLabel}</p>
+            <p className="tm-task-streak text-xs text-emerald-200/75">{streakLabel}</p>
           ) : null}
         </div>
         <div className={actionRailClassName}>
@@ -2982,7 +3123,7 @@ function ExecutionTaskCard({
   );
 }
 
-export function TodayPage() {
+export function TodayPage({ onOpenRewards }: TodayPageProps) {
   const { locale } = useLocale();
   const copy = TODAY_COPY[locale];
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -4181,6 +4322,16 @@ export function TodayPage() {
   );
 
   const todayLoopTotalCount = completedTodayCount + statsRemainingCount + statsOverdueCount;
+  const dayProgressPercent =
+    todayLoopTotalCount > 0
+      ? Math.round((completedTodayCount / todayLoopTotalCount) * 100)
+      : 0;
+  const dayProgressAsset =
+    dayProgressPercent <= 25
+      ? dayRing25
+      : dayProgressPercent <= 50
+      ? dayRing50
+      : dayRing75;
   const completedTodaySection =
     activeQueue === 'today' ? (
       <CompletedTodaySection
@@ -4286,7 +4437,17 @@ export function TodayPage() {
       key={`summary-${completionFeedback?.id ?? 'idle'}`}
       className="tm-today-summary-layout"
     >
-      <section className={`tm-panel-soft tm-summary-panel tm-today-day-card ${completionFeedback ? 'tm-summary-panel-active' : ''}`}>
+      <section
+        className={`tm-panel-soft tm-summary-panel tm-today-day-card ${completionFeedback ? 'tm-summary-panel-active' : ''}`}
+        data-hand-asset-id="today-day-card"
+      >
+        <header className="tm-elegant-today-context">
+          <div className="tm-elegant-today-context-copy">
+            <p className="tm-elegant-today-context-date">{formatTodayHeroDate(locale)}</p>
+            <h1>{copy.elegant.todayTitle}</h1>
+          </div>
+          <p className="tm-elegant-day-card-label">{copy.elegant.dayPlan}</p>
+        </header>
         <div className="tm-today-summary-header">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold tm-title">{copy.dayTitle}</h2>
@@ -4299,6 +4460,75 @@ export function TodayPage() {
           overdue={statsOverdueCount}
           labels={copy.dayProgress}
         />
+        <div className="tm-elegant-day-progress-only">
+          <div className="tm-today-day-progress-stage">
+            <div
+              className={`tm-today-day-progress-ring ${
+                dayProgressPercent > 0 ? 'tm-today-day-progress-ring-active' : ''
+              }`}
+              role="progressbar"
+              aria-label={copy.dayProgress.aria}
+              aria-valuenow={dayProgressPercent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuetext={copy.elegant.dayProgressAria(
+                completedTodayCount,
+                todayLoopTotalCount,
+                dayProgressPercent,
+                statsRemainingCount,
+                statsOverdueCount
+              )}
+              style={
+                {
+                  '--tm-day-progress-angle': `${dayProgressPercent * 3.6}deg`,
+                  '--tm-day-progress-percent': `${dayProgressPercent}%`,
+                  '--tm-day-progress-start-soft-stop': `${Math.min(dayProgressPercent * 0.18, 0.6)}%`,
+                  '--tm-day-progress-start-mid-stop': `${Math.min(dayProgressPercent * 0.4, 1.4)}%`,
+                  '--tm-day-progress-start-solid-stop': `${Math.min(dayProgressPercent * 0.68, 2.4)}%`,
+                  '--tm-day-progress-soft-stop': `${Math.max(dayProgressPercent - 9, 0)}%`,
+                  '--tm-day-progress-mid-stop': `${Math.max(dayProgressPercent - 5, 0)}%`,
+                  '--tm-day-progress-fade-stop': `${Math.max(dayProgressPercent - 2.5, 0)}%`,
+                  '--tm-day-progress-fade-soft-stop': `${Math.max(dayProgressPercent - 0.8, 0)}%`,
+                  '--tm-day-progress-glow-start': `${Math.max(dayProgressPercent - 12, 0)}%`,
+                  '--tm-day-progress-glow-mid': `${Math.max(dayProgressPercent - 4, 0)}%`,
+                  '--tm-day-progress-glow-tail': `${Math.min(dayProgressPercent + 3, 100)}%`,
+                  '--tm-day-progress-glow-wide': `${Math.min(dayProgressPercent + 9, 100)}%`,
+                  '--tm-day-progress-glow-end': `${Math.min(dayProgressPercent + 15, 100)}%`
+                } as CSSProperties
+              }
+            >
+              <img
+                src={dayRing25}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+                className="tm-today-day-progress-asset tm-today-day-progress-track"
+              />
+              <span className="tm-elegant-dial-track" aria-hidden="true" />
+              <span className="tm-elegant-dial-glow" aria-hidden="true" />
+              <span className="tm-today-day-progress-live-arc" aria-hidden="true" />
+              <span className="tm-elegant-dial-sparks" aria-hidden="true" />
+              <img
+                key={dayProgressAsset}
+                src={dayProgressAsset}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+                className="tm-today-day-progress-asset tm-today-day-progress-art"
+              />
+              <span className="tm-today-day-progress-content">
+                <span className="tm-today-day-progress-caption">{copy.elegant.completed}</span>
+                <span className="tm-today-day-progress-value">
+                  <strong>{completedTodayCount}</strong>
+                  <span>/{todayLoopTotalCount}</span>
+                </span>
+                <span className="tm-today-day-progress-percent">
+                  {copy.elegant.dayPercent(dayProgressPercent)}
+                </span>
+              </span>
+            </div>
+          </div>
+        </div>
         <div className="tm-today-mini-metrics">
           <div className="tm-today-mini-metric tm-today-mini-metric-done">
             <p className="tm-today-mini-label">{copy.done}</p>
@@ -4319,22 +4549,23 @@ export function TodayPage() {
         xp={statsXpBalance}
         nextReward={nextReward}
         highlighted={Boolean(completionFeedback)}
+        onOpenRewards={onOpenRewards}
       />
     </section>
   );
 
   return (
     <div className="tm-today-page min-h-screen">
-      <div className="tm-today-content max-w-5xl mx-auto px-2 pt-1 pb-1">
-        <div className="tm-frame tm-reveal space-y-4 px-2 pt-1 pb-2">
+      <div className="tm-today-content tm-today-shell max-w-5xl mx-auto px-2 pt-1 pb-1">
+        <div className="tm-frame tm-reveal tm-today-quest-log space-y-4 px-2 pt-1 pb-2">
           {topSummarySection}
 
-          <section className="tm-panel p-4 space-y-3">
+          <section className="tm-panel tm-today-toolbar p-4 space-y-3">
             <div className="tm-today-action-row">
               <div className="relative z-40 self-start" ref={sortMenuRef}>
                 <button
                   onClick={() => setSortOpen((prev) => !prev)}
-                  className="tm-button tm-button-ghost tm-today-action-button"
+                  className="tm-button tm-button-ghost tm-today-action-button tm-today-filter-button"
                   aria-haspopup="true"
                   aria-expanded={sortOpen}
                 >
@@ -4405,7 +4636,7 @@ export function TodayPage() {
               <button
                 type="button"
                 onClick={() => setAdding(true)}
-                className="tm-button tm-button-primary tm-today-action-button"
+                className="tm-button tm-button-primary tm-today-action-button tm-today-add-task"
               >
                 {copy.addTask}
               </button>
@@ -4568,7 +4799,7 @@ export function TodayPage() {
             </section>
           ) : activeQueue === 'today' ? (
             <>
-              <section className="space-y-4">
+              <section className="tm-today-main-flow space-y-4">
                 {hasSearchOrFilters &&
                 visibleOverdueTasks.length === 0 &&
                 visibleDueSoonTasks.length === 0 &&
@@ -4582,7 +4813,11 @@ export function TodayPage() {
                 ) : (
                   <>
                     {visibleOverdueTasks.length > 0 ? (
-                      <QueueSection title={copy.overdue} count={visibleOverdueTasks.length} toneClassName="text-rose-200">
+                      <QueueSection
+                        title={copy.overdue}
+                        count={visibleOverdueTasks.length}
+                        toneClassName="tm-today-overdue-section-title text-rose-200"
+                      >
                         <div className="tm-task-list-grid">
                           {positionedOverdueTasks.map(({ item: task, position }) =>
                             renderExecutionCard(task, 'today', position, true)
@@ -4621,7 +4856,7 @@ export function TodayPage() {
                       />
                     ) : null}
 
-                    <section className="tm-panel p-4 space-y-3">
+                    <section className="tm-panel tm-today-next-panel p-4 space-y-3">
                       <div className="flex items-center justify-between gap-3">
                         <div>
                           <h3 className="text-lg font-semibold tm-title">{copy.nextPreviewTitle}</h3>
@@ -4640,7 +4875,13 @@ export function TodayPage() {
                                 key={`next-preview-${task.id}`}
                                 className={`tm-card ${nextRarityStyle.accent} border-l-4 ${nextRarityStyle.border} px-4 py-3 space-y-1`}
                               >
-                                <p className="tm-task-title tm-task-title-rarity text-base">{task.title}</p>
+                                <p
+                                  className={`tm-task-title tm-task-title-rarity ${getTaskValueToneClass(
+                                    getTaskValue(task)
+                                  )} text-base`}
+                                >
+                                  {task.title}
+                                </p>
                                 <p className="text-xs text-amber-200/70">
                                   {nextDeadlineLabel ? `${nextMetadata} · ${nextDeadlineLabel}` : nextMetadata}
                                 </p>
@@ -4665,7 +4906,7 @@ export function TodayPage() {
               </section>
             </>
           ) : (
-            <section className="tm-panel p-4 space-y-4">
+            <section className="tm-panel tm-today-queue-panel p-4 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-semibold tm-title">{copy.queueLabels[activeQueue]}</h2>

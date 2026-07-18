@@ -30,7 +30,7 @@ import {
 import { refreshAppBadge, startAppBadgeDayRolloverRefresh } from './services/appBadgeService';
 import { startReminderRuntime } from './services/reminderService';
 
-type InterfaceTheme = 'classic' | 'vault' | 'handwritten' | 'hud';
+type InterfaceTheme = 'classic' | 'elegant' | 'vault' | 'handwritten' | 'hud';
 
 const INTERFACE_THEME_META_KEY = 'interfaceTheme';
 const HANDWRITTEN_BG_META_KEY = 'handwrittenBackground';
@@ -74,7 +74,11 @@ const TetrisPage = lazy(async () => {
 });
 
 const isInterfaceTheme = (value: unknown): value is InterfaceTheme =>
-  value === 'classic' || value === 'vault' || value === 'handwritten' || value === 'hud';
+  value === 'classic' ||
+  value === 'elegant' ||
+  value === 'vault' ||
+  value === 'handwritten' ||
+  value === 'hud';
 
 const isProgressTab = (value: unknown): value is ProgressTab =>
   value === 'skills' || value === 'shop' || value === 'analytics';
@@ -153,6 +157,10 @@ function App() {
     document.documentElement.classList.toggle(
       'tm-font-scale-handwritten',
       interfaceTheme === 'handwritten'
+    );
+    document.documentElement.classList.toggle(
+      'tm-font-scale-elegant',
+      interfaceTheme === 'elegant'
     );
   }, [interfaceTheme]);
 
@@ -290,9 +298,16 @@ function App() {
     await setAppMetaValue(PROGRESS_TAB_META_KEY, next);
   };
 
+  const handleOpenRewards = () => {
+    setRoute('progress');
+    void handleProgressTabChange('shop');
+  };
+
   const themeClassName =
     interfaceTheme === 'classic'
       ? 'tm-theme-classic'
+      : interfaceTheme === 'elegant'
+      ? 'tm-theme-elegant'
       : interfaceTheme === 'vault'
       ? 'tm-theme-vault'
       : interfaceTheme === 'handwritten'
@@ -328,6 +343,7 @@ function App() {
             <div ref={navScrollRef} className="tm-nav-inner">
               <button
                 type="button"
+                data-nav-tab="today"
                 className={`tm-tab ${route === 'today' ? 'tm-tab-active' : ''}`}
                 onClick={() => setRoute('today')}
                 aria-current={route === 'today' ? 'page' : undefined}
@@ -336,6 +352,7 @@ function App() {
               </button>
               <button
                 type="button"
+                data-nav-tab="settings"
                 className={`tm-tab ${
                   route === 'settings' ||
                   route === 'ledger' ||
@@ -360,6 +377,7 @@ function App() {
               </button>
               <button
                 type="button"
+                data-nav-tab="progress"
                 className={`tm-tab ${route === 'progress' ? 'tm-tab-active' : ''}`}
                 onClick={() => setRoute('progress')}
                 aria-current={route === 'progress' ? 'page' : undefined}
@@ -368,6 +386,7 @@ function App() {
               </button>
               <button
                 type="button"
+                data-nav-tab="projects"
                 className={`tm-tab ${route === 'projects' ? 'tm-tab-active' : ''}`}
                 onClick={() => setRoute('projects')}
                 aria-current={route === 'projects' ? 'page' : undefined}
@@ -376,6 +395,7 @@ function App() {
               </button>
               <button
                 type="button"
+                data-nav-tab="calendar"
                 className={`tm-tab ${route === 'calendar' ? 'tm-tab-active' : ''}`}
                 onClick={() => setRoute('calendar')}
                 aria-current={route === 'calendar' ? 'page' : undefined}
@@ -384,6 +404,7 @@ function App() {
               </button>
               <button
                 type="button"
+                data-nav-tab="notes"
                 className={`tm-tab ${route === 'notes' ? 'tm-tab-active' : ''}`}
                 onClick={() => setRoute('notes')}
                 aria-current={route === 'notes' ? 'page' : undefined}
@@ -393,7 +414,7 @@ function App() {
             </div>
           </div>
         </nav>
-        {route === 'today' && <TodayPage />}
+        {route === 'today' && <TodayPage onOpenRewards={handleOpenRewards} />}
         {route === 'projects' && <ProjectsPage />}
         {route === 'progress' && (
           <ProgressPage tab={progressTab} onTabChange={handleProgressTabChange} />
@@ -437,6 +458,7 @@ function App() {
           positionResetKey={petPositionResetKey}
           baseState="idle"
         />
+        <div id="tm-themed-portal-root" className="tm-themed-portal-root" />
       </AppDialogProvider>
       </LocaleProvider>
     </div>

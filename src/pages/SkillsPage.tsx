@@ -1070,6 +1070,14 @@ export function SkillsPage() {
                           wheelGeometry.labelRadius,
                           midAngle
                         );
+                        const labelAngleRadians = toRadians(midAngle);
+                        const labelSin = Math.sin(labelAngleRadians);
+                        const labelCos = Math.cos(labelAngleRadians);
+                        const isNearVerticalAxis =
+                          Math.abs(labelSin) >= 0.8 && Math.abs(labelCos) <= 0.6;
+                        const labelVerticalOffset = isNearVerticalAxis
+                          ? -Math.sign(labelSin) * Math.sign(labelCos) * 18
+                          : 0;
                         const valuePos = polarToCartesian(
                           wheelGeometry.center,
                           wheelGeometry.center,
@@ -1123,7 +1131,7 @@ export function SkillsPage() {
                             <text
                               className="tm-wheel-label"
                               x={labelPos.x}
-                              y={labelPos.y}
+                              y={labelPos.y + labelVerticalOffset}
                               textAnchor="middle"
                               dominantBaseline="middle"
                             >

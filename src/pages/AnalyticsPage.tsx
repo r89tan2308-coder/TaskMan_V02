@@ -10,6 +10,10 @@ type AnalyticsMetric = 'xp' | 'tasks';
 type SeriesPoint = { date: Date; value: number };
 type PlotPoint = SeriesPoint & { safeValue: number; x: number; y: number };
 type ChartGranularity = 'day' | 'month';
+type LineChartPeriod = 'month' | 'quarter' | 'year';
+
+const PLOT_X_INSET = 3;
+const PLOT_Y_INSET = 6;
 
 const pluralizeRu = (count: number, one: string, few: string, many: string) => {
   const abs = Math.abs(count);
@@ -23,6 +27,8 @@ const pluralizeRu = (count: number, one: string, few: string, many: string) => {
 const ANALYTICS_COPY = {
   ru: {
     title: 'Аналитика',
+    ledgerTitle: 'Журнал активности',
+    ledgerSubtitle: 'Динамика результатов по периодам',
     dateLocale: 'ru-RU',
     metricLabels: {
       xp: 'XP за день',
@@ -48,6 +54,13 @@ const ANALYTICS_COPY = {
     peak: 'Пик',
     noData: 'Нет данных',
     topByValue: 'Топ по ценности',
+    rankingSubtitle: 'Самые ценные задачи',
+    rankingAria: 'Задачи с наибольшей ценностью',
+    rankingColumns: {
+      index: '№',
+      task: 'Задача',
+      value: 'Ценность'
+    },
     topCount: (count: number) => `Топ ${count}`,
     noTasks: 'Задач пока нет.',
     taskCount: (count: number) =>
@@ -55,6 +68,8 @@ const ANALYTICS_COPY = {
   },
   en: {
     title: 'Analytics',
+    ledgerTitle: 'Activity ledger',
+    ledgerSubtitle: 'Performance trends across time periods',
     dateLocale: 'en-US',
     metricLabels: {
       xp: 'XP per day',
@@ -80,6 +95,13 @@ const ANALYTICS_COPY = {
     peak: 'Peak',
     noData: 'No data',
     topByValue: 'Top by value',
+    rankingSubtitle: 'Highest-value tasks',
+    rankingAria: 'Tasks with the highest value',
+    rankingColumns: {
+      index: 'No.',
+      task: 'Task',
+      value: 'Value'
+    },
     topCount: (count: number) => `Top ${count}`,
     noTasks: 'No tasks yet.',
     taskCount: (count: number) => `${count} task${count === 1 ? '' : 's'}`
@@ -239,8 +261,12 @@ const buildLinePoints = (series: SeriesPoint[], axisMax: number) => {
   return series
     .map((point, index) => {
       const ratio = Math.min(1, Math.max(0, toSafeValue(point.value) / safeMax));
-      const x = series.length === 1 ? 50 : (index / (series.length - 1)) * 100;
-      const y = 100 - ratio * 100;
+      const x =
+        series.length === 1
+          ? 50
+          : PLOT_X_INSET +
+            (index / (series.length - 1)) * (100 - PLOT_X_INSET * 2);
+      const y = PLOT_Y_INSET + (1 - ratio) * (100 - PLOT_Y_INSET * 2);
       return `${x},${y}`;
     })
     .join(' ');
@@ -254,8 +280,12 @@ const buildPlotPoints = (series: SeriesPoint[], axisMax: number): PlotPoint[] =>
   return series.map((point, index) => {
     const safeValue = toSafeValue(point.value);
     const ratio = Math.min(1, Math.max(0, safeValue / safeMax));
-    const x = series.length === 1 ? 50 : (index / (series.length - 1)) * 100;
-    const y = 100 - ratio * 100;
+    const x =
+      series.length === 1
+        ? 50
+        : PLOT_X_INSET +
+          (index / (series.length - 1)) * (100 - PLOT_X_INSET * 2);
+    const y = PLOT_Y_INSET + (1 - ratio) * (100 - PLOT_Y_INSET * 2);
     return {
       ...point,
       safeValue,
@@ -330,30 +360,64 @@ function LineChartHotspots({
   granularity: ChartGranularity;
 }) {
   return (
-    <div
-      className="tm-line-chart-hotspots"
-      style={{ '--tm-chart-point-count': Math.max(1, points.length) } as CSSProperties}
-    >
-      {points.map((point, index) => {
-        const dateLabel = formatPointDate(point.date, granularity);
-        const valueLabel = formatMetricValue(point.safeValue, metric, copy);
-        return (
-          <button
-            key={`hotspot-${dateLabel}`}
-            type="button"
-            className={`tm-line-chart-hotspot${
-              index === activeIndex ? ' tm-line-chart-hotspot-active' : ''
+    <>
+      <div
+        className="tm-line-chart-hotspots"
+        style={{ '--tm-chart-point-count': Math.max(1, points.length) } as CSSProperties}
+      >
+        {points.map((point, index) => {
+          const dateLabel = formatPointDate(point.date, granularity);
+          const valueLabel = formatMetricValue(point.safeValue, metric, copy);
+          return (
+            <button
+              key={`hotspot-${dateLabel}`}
+              type="button"
+              className={`tm-line-chart-hotspot${
+                index === activeIndex ? ' tm-line-chart-hotspot-active' : ''
+              }`}
+              style={{ left: `${point.x}%` }}
+              aria-label={`${dateLabel}: ${valueLabel}`}
+              aria-pressed={index === activeIndex}
+              onMouseEnter={() => onSelect(index)}
+              onFocus={() => onSelect(index)}
+              onClick={() => onSelect(index)}
+            />
+          );
+        })}
+      </div>
+      <div className="tm-analytics-point-layer tm-elegant-analytics-only" aria-hidden="true">
+        {points.map((point, index) => (
+          <span
+            key={`elegant-point-${formatPointDate(point.date, granularity)}`}
+            className={`tm-analytics-point${
+              index === activeIndex ? ' tm-analytics-point--active' : ''
             }`}
-            style={{ left: `${point.x}%` }}
-            aria-label={`${dateLabel}: ${valueLabel}`}
-            aria-pressed={index === activeIndex}
-            onMouseEnter={() => onSelect(index)}
-            onFocus={() => onSelect(index)}
-            onClick={() => onSelect(index)}
+            style={{
+              left: `${point.x}%`,
+              top: `${point.y}%`,
+              pointerEvents: 'none'
+            }}
           />
-        );
-      })}
-    </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function LineChartGradientDefs({ period }: { period: LineChartPeriod }) {
+  return (
+    <defs>
+      <linearGradient id={`tm-analytics-${period}-area`} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#e2c18b" stopOpacity="0.32" />
+        <stop offset="52%" stopColor="#c89c63" stopOpacity="0.12" />
+        <stop offset="100%" stopColor="#6b5136" stopOpacity="0" />
+      </linearGradient>
+      <linearGradient id={`tm-analytics-${period}-line`} x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stopColor="#9b7448" />
+        <stop offset="48%" stopColor="#f0d7a7" />
+        <stop offset="100%" stopColor="#c89c63" />
+      </linearGradient>
+    </defs>
   );
 }
 
@@ -572,22 +636,36 @@ export function AnalyticsPage() {
         .slice(0, 5),
     [tasks]
   );
+  const topTaskMax = useMemo(
+    () => Math.max(1, ...topTasks.map(({ value }) => Math.max(0, value))),
+    [topTasks]
+  );
   const metricLabel = copy.metricLabels[metric];
   const metricTitle = copy.metricTitles[metric];
 
   return (
-    <div className="min-h-screen tm-analytics-page">
-      <div className="max-w-5xl mx-auto px-2 sm:px-4 py-8 tm-analytics-container">
+    <div className="min-h-screen tm-analytics-page" data-analytics-metric={metric}>
+      <div className="max-w-5xl mx-auto px-2 sm:px-4 py-8 tm-analytics-container tm-analytics-shell">
         <div className="tm-frame tm-reveal tm-analytics-frame space-y-6 p-3 sm:p-6">
           <div className="tm-analytics-toolbar flex flex-wrap items-center justify-between gap-3">
             <h1 className="sr-only">{copy.title}</h1>
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs text-amber-200/80">{metricLabel}</p>
-              <div className="tm-segmented-control" role="group" aria-label={copy.metricAria}>
+            <div className="tm-analytics-intro tm-elegant-analytics-only" aria-hidden="true">
+              <span className="tm-analytics-kicker">{copy.ledgerTitle}</span>
+              <p className="tm-analytics-intro-copy">{copy.ledgerSubtitle}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 tm-analytics-metric-control">
+              <p className="text-xs text-amber-200/80 tm-analytics-metric-label">
+                {metricLabel}
+              </p>
+              <div
+                className="tm-segmented-control tm-analytics-metric-toggle"
+                role="group"
+                aria-label={copy.metricAria}
+              >
                 <button
                   type="button"
                   onClick={() => setMetric('xp')}
-                  className={`tm-button tm-button-sm tm-segmented-item ${
+                  className={`tm-button tm-button-sm tm-segmented-item tm-analytics-metric-button ${
                     metric === 'xp' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
                   }`}
                   aria-pressed={metric === 'xp'}
@@ -597,7 +675,7 @@ export function AnalyticsPage() {
                 <button
                   type="button"
                   onClick={() => setMetric('tasks')}
-                  className={`tm-button tm-button-sm tm-segmented-item ${
+                  className={`tm-button tm-button-sm tm-segmented-item tm-analytics-metric-button ${
                     metric === 'tasks' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
                   }`}
                   aria-pressed={metric === 'tasks'}
@@ -609,17 +687,19 @@ export function AnalyticsPage() {
           </div>
 
           {loading ? (
-            <p className="text-amber-200/80">{copy.loading}</p>
+            <p className="text-amber-200/80 tm-analytics-loading">{copy.loading}</p>
           ) : (
             <>
-              <section className="tm-analytics-grid grid gap-4 md:grid-cols-2">
-                <div className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
+              <section className="tm-analytics-grid tm-analytics-grid-primary grid gap-4 md:grid-cols-2">
+                <div className="tm-panel-soft tm-surface-inset tm-analytics-card tm-analytics-card--week space-y-3">
                   <div className="tm-analytics-card-header">
                     <div className="tm-analytics-card-heading">
-                      <p className="tm-label">{copy.periods.week}</p>
-                      <p className="tm-analytics-card-meta">{weeklyPeakSummary}</p>
+                      <h2 className="tm-label tm-analytics-card-title">{copy.periods.week}</h2>
+                      <p className="tm-analytics-card-meta tm-analytics-period-caption">
+                        {weeklyPeakSummary}
+                      </p>
                     </div>
-                    <p className="tm-analytics-card-total">
+                    <p className="tm-analytics-card-total tm-analytics-total">
                       {formatMetricTotal(weeklyTotal, metric, copy)}
                     </p>
                   </div>
@@ -675,13 +755,15 @@ export function AnalyticsPage() {
                     </div>
                   ) : null}
                 </div>
-                <div className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
+                <div className="tm-panel-soft tm-surface-inset tm-analytics-card tm-analytics-card--month space-y-3">
                   <div className="tm-analytics-card-header">
                     <div className="tm-analytics-card-heading">
-                      <p className="tm-label">{copy.periods.month}</p>
-                      <p className="tm-analytics-card-meta">{monthlyPeakSummary}</p>
+                      <h2 className="tm-label tm-analytics-card-title">{copy.periods.month}</h2>
+                      <p className="tm-analytics-card-meta tm-analytics-period-caption">
+                        {monthlyPeakSummary}
+                      </p>
                     </div>
-                    <p className="tm-analytics-card-total">
+                    <p className="tm-analytics-card-total tm-analytics-total">
                       {formatMetricTotal(monthlyTotal, metric, copy)}
                     </p>
                   </div>
@@ -707,11 +789,20 @@ export function AnalyticsPage() {
                         preserveAspectRatio="none"
                         aria-hidden="true"
                       >
+                        <LineChartGradientDefs period="month" />
                         {monthlyAreaPoints ? (
                           <polygon points={monthlyAreaPoints} className="tm-line-chart-area" />
                         ) : null}
                         {monthlyLinePoints ? (
-                          <polyline points={monthlyLinePoints} className="tm-line-chart-line" />
+                          <>
+                            <polyline
+                              points={monthlyLinePoints}
+                              className="tm-line-chart-glow"
+                              fill="none"
+                              stroke="none"
+                            />
+                            <polyline points={monthlyLinePoints} className="tm-line-chart-line" />
+                          </>
                         ) : null}
                         {monthlyActivePoint ? (
                           <line
@@ -777,14 +868,16 @@ export function AnalyticsPage() {
                   </div>
                 </div>
               </section>
-              <section className="tm-analytics-grid grid gap-4 md:grid-cols-2">
-                <div className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
+              <section className="tm-analytics-grid tm-analytics-grid-secondary grid gap-4 md:grid-cols-2">
+                <div className="tm-panel-soft tm-surface-inset tm-analytics-card tm-analytics-card--quarter space-y-3">
                   <div className="tm-analytics-card-header">
                     <div className="tm-analytics-card-heading">
-                      <p className="tm-label">{copy.periods.quarter}</p>
-                      <p className="tm-analytics-card-meta">{quarterPeakSummary}</p>
+                      <h2 className="tm-label tm-analytics-card-title">{copy.periods.quarter}</h2>
+                      <p className="tm-analytics-card-meta tm-analytics-period-caption">
+                        {quarterPeakSummary}
+                      </p>
                     </div>
-                    <p className="tm-analytics-card-total">
+                    <p className="tm-analytics-card-total tm-analytics-total">
                       {formatMetricTotal(quarterTotal, metric, copy)}
                     </p>
                   </div>
@@ -810,11 +903,20 @@ export function AnalyticsPage() {
                         preserveAspectRatio="none"
                         aria-hidden="true"
                       >
+                        <LineChartGradientDefs period="quarter" />
                         {quarterAreaPoints ? (
                           <polygon points={quarterAreaPoints} className="tm-line-chart-area" />
                         ) : null}
                         {quarterLinePoints ? (
-                          <polyline points={quarterLinePoints} className="tm-line-chart-line" />
+                          <>
+                            <polyline
+                              points={quarterLinePoints}
+                              className="tm-line-chart-glow"
+                              fill="none"
+                              stroke="none"
+                            />
+                            <polyline points={quarterLinePoints} className="tm-line-chart-line" />
+                          </>
                         ) : null}
                         {quarterActivePoint ? (
                           <line
@@ -877,13 +979,15 @@ export function AnalyticsPage() {
                     </div>
                   </div>
                 </div>
-                <div className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
+                <div className="tm-panel-soft tm-surface-inset tm-analytics-card tm-analytics-card--year space-y-3">
                   <div className="tm-analytics-card-header">
                     <div className="tm-analytics-card-heading">
-                      <p className="tm-label">{copy.periods.year}</p>
-                      <p className="tm-analytics-card-meta">{yearPeakSummary}</p>
+                      <h2 className="tm-label tm-analytics-card-title">{copy.periods.year}</h2>
+                      <p className="tm-analytics-card-meta tm-analytics-period-caption">
+                        {yearPeakSummary}
+                      </p>
                     </div>
-                    <p className="tm-analytics-card-total">
+                    <p className="tm-analytics-card-total tm-analytics-total">
                       {formatMetricTotal(yearTotal, metric, copy)}
                     </p>
                   </div>
@@ -909,11 +1013,20 @@ export function AnalyticsPage() {
                         preserveAspectRatio="none"
                         aria-hidden="true"
                       >
+                        <LineChartGradientDefs period="year" />
                         {yearAreaPoints ? (
                           <polygon points={yearAreaPoints} className="tm-line-chart-area" />
                         ) : null}
                         {yearLinePoints ? (
-                          <polyline points={yearLinePoints} className="tm-line-chart-line" />
+                          <>
+                            <polyline
+                              points={yearLinePoints}
+                              className="tm-line-chart-glow"
+                              fill="none"
+                              stroke="none"
+                            />
+                            <polyline points={yearLinePoints} className="tm-line-chart-line" />
+                          </>
                         ) : null}
                         {yearActivePoint ? (
                           <line
@@ -982,23 +1095,64 @@ export function AnalyticsPage() {
                 </div>
               </section>
 
-              <section className="tm-panel-soft tm-surface-inset tm-analytics-card space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="tm-label">{copy.topByValue}</p>
-                  <p className="text-xs text-amber-200/80">
+              <section className="tm-panel-soft tm-surface-inset tm-analytics-card tm-analytics-ranking space-y-3">
+                <div className="tm-analytics-card-header">
+                  <div className="tm-analytics-card-heading">
+                    <h2 className="tm-label tm-analytics-card-title">{copy.topByValue}</h2>
+                    <p className="tm-analytics-period-caption tm-elegant-analytics-only">
+                      {copy.rankingSubtitle}
+                    </p>
+                  </div>
+                  <p className="text-xs text-amber-200/80 tm-analytics-total tm-analytics-ranking-count">
                     {topTasks.length ? copy.topCount(topTasks.length) : copy.noTasks}
                   </p>
                 </div>
                 {topTasks.length === 0 ? (
-                  <p className="text-amber-200/70 text-sm">{copy.noTasks}</p>
+                  <p className="text-amber-200/70 text-sm tm-analytics-empty">
+                    {copy.noTasks}
+                  </p>
                 ) : (
-                  <div className="tm-analytics-top-list space-y-2">
-                    {topTasks.map(({ task, value }) => (
-                      <div key={task.id} className="tm-analytics-top-row">
-                        <p className="tm-analytics-top-title text-amber-50 font-semibold">
-                          {task.title}
-                        </p>
-                        <span className="tm-pill tm-chip tm-chip-xp tm-analytics-xp-chip">
+                  <div
+                    className="tm-analytics-ranking-table tm-analytics-top-list"
+                    role="table"
+                    aria-label={copy.rankingAria}
+                  >
+                    <div
+                      className="tm-analytics-ranking-head tm-elegant-analytics-only"
+                      role="row"
+                    >
+                      <span role="columnheader">{copy.rankingColumns.index}</span>
+                      <span role="columnheader">{copy.rankingColumns.task}</span>
+                      <span role="columnheader">{copy.rankingColumns.value}</span>
+                    </div>
+                    {topTasks.map(({ task, value }, index) => (
+                      <div
+                        key={task.id}
+                        className="tm-analytics-ranking-row tm-analytics-top-row"
+                        role="row"
+                        style={
+                          {
+                            '--tm-analytics-row-fill':
+                              `${Math.max(5, (Math.max(0, value) / topTaskMax) * 100)}%`
+                          } as CSSProperties
+                        }
+                      >
+                        <span
+                          className="tm-analytics-ranking-index tm-elegant-analytics-only"
+                          role="cell"
+                        >
+                          {String(index + 1).padStart(2, '0')}
+                        </span>
+                        <span
+                          className="tm-analytics-ranking-task tm-analytics-top-title"
+                          role="cell"
+                        >
+                          <span className="text-amber-50 font-semibold">{task.title}</span>
+                        </span>
+                        <span
+                          className="tm-pill tm-chip tm-chip-xp tm-analytics-xp-chip tm-analytics-ranking-value"
+                          role="cell"
+                        >
                           {value} XP
                         </span>
                       </div>

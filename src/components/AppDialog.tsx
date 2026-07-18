@@ -66,6 +66,7 @@ const getPortalThemeClassName = () => {
   if (typeof document === 'undefined') return '';
   const appRoot = document.querySelector('.tm-app');
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
+  if (appRoot?.classList.contains('tm-theme-elegant')) return 'tm-theme-elegant';
   if (appRoot?.classList.contains('tm-theme-handwritten')) return 'tm-theme-handwritten';
   if (appRoot?.classList.contains('tm-theme-hud')) return 'tm-theme-hud';
   return appRoot?.classList.contains('tm-theme-vault') ? 'tm-theme-vault' : '';

@@ -38,7 +38,7 @@ import {
 import type { PetMotionMode } from '../features/pet/petPreferences';
 import { requestPwaUpdate } from '../pwa';
 
-type InterfaceTheme = 'classic' | 'vault' | 'handwritten' | 'hud';
+type InterfaceTheme = 'classic' | 'elegant' | 'vault' | 'handwritten' | 'hud';
 
 const SETTINGS_COPY = {
   ru: {
@@ -52,6 +52,7 @@ const SETTINGS_COPY = {
     style: 'Стиль',
     themeLabels: {
       classic: 'Classic',
+      elegant: 'Elegant',
       vault: 'Retro',
       handwritten: 'Рукописный',
       hud: 'HUD'
@@ -183,6 +184,7 @@ const SETTINGS_COPY = {
     style: 'Style',
     themeLabels: {
       classic: 'Classic',
+      elegant: 'Elegant',
       vault: 'Retro',
       handwritten: 'Handwritten',
       hud: 'HUD'
@@ -411,7 +413,9 @@ export function SettingsPage({
   const planPreviewTitleId = 'tm-plan-preview-title';
 
   const interfaceLabel =
-    interfaceTheme === 'vault'
+    interfaceTheme === 'elegant'
+      ? copy.themeLabels.elegant
+      : interfaceTheme === 'vault'
       ? copy.themeLabels.vault
       : interfaceTheme === 'handwritten'
       ? copy.themeLabels.handwritten
@@ -948,6 +952,16 @@ export function SettingsPage({
                     aria-pressed={interfaceTheme === 'classic'}
                   >
                     {copy.themeLabels.classic}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleThemeChange('elegant')}
+                    className={`tm-button tm-segmented-item ${
+                      interfaceTheme === 'elegant' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
+                    }`}
+                    aria-pressed={interfaceTheme === 'elegant'}
+                  >
+                    {copy.themeLabels.elegant}
                   </button>
                   <button
                     type="button"
@@ -1594,7 +1608,7 @@ export function SettingsPage({
             </div>
           </div>
         </div>,
-        document.body
+        document.getElementById('tm-themed-portal-root') ?? document.body
       ) : null}
     </div>
   );
