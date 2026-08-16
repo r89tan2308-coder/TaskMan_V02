@@ -3,12 +3,11 @@
 Offline-first task manager PWA built with Vite, React, TypeScript, Dexie, Tailwind CSS, and Workbox.
 
 The app keeps its working data in the browser storage through IndexedDB. There is no backend or account system in the current version.
+Task data is not synchronized to an application server and remains in the selected browser profile unless the user explicitly exports it.
 
 ## Live App
 
 - Production URL: https://dancing-licorice-4201d3.netlify.app
-- Netlify project: `dancing-licorice-4201d3`
-- Netlify site id: `9b9d3dee-0927-4d16-99f0-8060072e74a2`
 
 ## Features
 
@@ -56,6 +55,7 @@ Browser storage is local to the browser profile. If you open the app in a differ
 npm run typecheck
 npm run test:run
 npm run build
+npm run security:scan
 ```
 
 `npm run build` runs `typecheck` first and then builds the Vite app into `dist/`.
@@ -83,3 +83,4 @@ Generated build output and local artifacts are ignored:
 - `pet-runs/`
 
 Keep real backup exports, test data dumps, and secrets out of the repo.
+See [SECURITY.md](SECURITY.md) for repository security and incident-response rules.

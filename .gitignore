@@ -21,6 +21,16 @@ dev-dist/
 .env.*
 !.env.example
 
+# Local credentials and private keys
+.npmrc
+.netrc
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
 # ================================
 # PWA / Workbox
 # ================================
@@ -37,6 +47,10 @@ Thumbs.db
 *.swo
 .vscode/
 .idea/
+.cursor/
+.codex/
+.codex-remote-attachments/
+.claude/settings.local.json
 
 # ================================
 # Temporary / cache
@@ -47,11 +61,26 @@ temp/
 .codex-snapshots/
 pet-runs/
 outputs/
+backups/
+exports/
+*.backup.json
+*.export.json
+taskman-backup-*.json
+taskman-export-*.json
 
 # ================================
 # Logs
 # ================================
 *.log
+*.err
 
-# Local Netlify folder
+# Local databases and platform state
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+
+# Local hosting platform state
 .netlify
+.vercel/
