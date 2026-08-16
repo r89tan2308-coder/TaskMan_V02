@@ -15,7 +15,15 @@ export default defineConfig({
         enabled: true
       },
       workbox: {
-        navigateFallback: '/index.html'
+        navigateFallback: '/index.html',
+        globPatterns: [
+          '**/*.{js,wasm,css,html}',
+          '**/day-ring-*.webp',
+          '**/instrument-*.webp',
+          '**/instrument-*.woff',
+          '**/instrument-*.woff2',
+          '**/instrument-*.ttf'
+        ]
       },
       manifest: {
         name: 'TaskMan PWA',

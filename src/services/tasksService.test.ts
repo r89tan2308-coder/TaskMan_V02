@@ -67,6 +67,24 @@ describe('tasksService completionReward persistence', () => {
     );
   });
 
+  it('normalizes newly created task XP to the canonical 1-10 scale', async () => {
+    await createTask({
+      title: 'Legacy import',
+      bucket: 'today',
+      rarity: 'legendary',
+      periodicity: 'one-time',
+      xpOverride: 100
+    });
+
+    expect(repoCreateTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Legacy import',
+        rarity: 'legendary',
+        xpOverride: 10
+      })
+    );
+  });
+
   it('preserves completionReward when updating a task', async () => {
     await updateTask(
       makeTask({

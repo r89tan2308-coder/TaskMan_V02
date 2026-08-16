@@ -29,7 +29,6 @@ import {
   WEEKDAY_WEEKENDS,
   WEEKDAY_WORKDAYS,
   formatAllowedWeekdaysLabel,
-  isTaskAllowedOnDate,
   normalizeAllowedWeekdays
 } from '../entities/task/weekdays';
 import { Reward } from '../entities/reward/types';
@@ -44,13 +43,26 @@ import { db } from '../db';
 import { xpForTask } from '../logic/xp';
 import { computeTaskDailyStreak } from '../logic/streak';
 import { enumerateDisplayGroups } from '../logic/taskDisplayOrder';
+import {
+  buildTaskStatusById,
+  getCompletedTodayTaskIds,
+  getCurrentPeriodDeadline,
+  getTaskPeriodKey,
+  isDoneEvent,
+  isMissedEvent,
+  isTaskAllowedInTodayFlow,
+  isUndoEvent,
+  parseEventTimestamp,
+  startOfLocalWeek,
+  type TaskStatus
+} from '../logic/taskStatus';
 import { LedgerEvent } from '../entities/ledger/types';
 import { StreakState } from '../entities/streak/types';
+import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
 import { emitPetEvent } from '../features/pet/petEvents';
 
 type TaskFilter = 'all' | Periodicity;
 type TaskSort = 'manual' | 'rarity' | 'createdAt';
-type TaskStatus = 'pending' | 'overdue' | 'completed' | 'missed';
 type TodayQueueTab = TaskBucket;
 type SkillsStatsState = {
   characteristics?: Array<{ id?: string | null; name?: string | null; value?: number | null }>;
@@ -609,6 +621,7 @@ const DEBUG_COUNTS = false;
 const getPortalThemeClassName = () => {
   if (typeof document === 'undefined') return '';
   const appRoot = document.querySelector('.tm-app');
+  if (appRoot?.classList.contains('tm-theme-instrument')) return 'tm-theme-instrument';
   if (appRoot?.classList.contains('tm-theme-elegant')) return 'tm-theme-elegant';
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
   if (appRoot?.classList.contains('tm-theme-hud')) return 'tm-theme-hud';
@@ -642,6 +655,8 @@ const prefersReducedMotion = () =>
 
 interface TodayPageProps {
   onOpenRewards?: () => void;
+  elegantProgressRingEnabled?: boolean;
+  instrumentHorizontalLayout?: boolean;
 }
 
 const isSameLocalDate = (left: Date, right: Date) =>
@@ -649,36 +664,7 @@ const isSameLocalDate = (left: Date, right: Date) =>
   left.getMonth() === right.getMonth() &&
   left.getDate() === right.getDate();
 
-const startOfLocalDay = (date: Date) =>
-  new Date(date.getFullYear(), date.getMonth(), date.getDate());
-
-const startOfLocalWeek = (date: Date) => {
-  const start = startOfLocalDay(date);
-  const day = start.getDay();
-  const diff = (day + 6) % 7;
-  start.setDate(start.getDate() - diff);
-  return start;
-};
-
 const startOfLocalMonth = (date: Date) => new Date(date.getFullYear(), date.getMonth(), 1);
-const startOfLocalYear = (date: Date) => new Date(date.getFullYear(), 0, 1);
-
-const parseEventTimestamp = (value: unknown) => {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : NaN;
-  }
-  if (value instanceof Date) {
-    return value.getTime();
-  }
-  if (typeof value !== 'string') {
-    return NaN;
-  }
-  const parsed = Date.parse(value);
-  if (!Number.isNaN(parsed)) return parsed;
-  const numericFallback = Number(value);
-  return Number.isFinite(numericFallback) ? numericFallback : NaN;
-};
-
 const pad2 = (value: number) => value.toString().padStart(2, '0');
 
 const toIcsLocal = (date: Date) =>
@@ -716,13 +702,6 @@ const parseLocalDateTime = (input: string) => {
   return date;
 };
 
-const parseIsoDate = (value?: string) => {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return date;
-};
-
 const normalizeTaskDedupeKey = (task: Task) => {
   const createdAtTs = parseEventTimestamp(task.createdAt);
   const createdBucket = Number.isNaN(createdAtTs)
@@ -730,7 +709,7 @@ const normalizeTaskDedupeKey = (task: Task) => {
     : new Date(createdAtTs).toISOString().slice(0, 19);
   const title = task.title.trim().toLowerCase();
   const comment = (task.comment ?? '').trim().toLowerCase();
-  const xpOverride = typeof task.xpOverride === 'number' ? task.xpOverride : '';
+  const xpOverride = xpForTask(task);
   return [
     createdBucket,
     title,
@@ -794,55 +773,6 @@ const shiftRecurringDeadline = (task: Task, source: Date, step: number) => {
   return new Date(source);
 };
 
-const getCurrentPeriodDeadline = (task: Task, now = new Date()) => {
-  const anchor = parseIsoDate(task.deadline);
-  if (!anchor) return null;
-  if (task.periodicity === 'one-time') return anchor;
-  if (now.getTime() < anchor.getTime()) return anchor;
-
-  if (task.periodicity === 'daily') {
-    return buildDateWithTime(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      anchor
-    );
-  }
-
-  if (task.periodicity === 'weekly') {
-    const candidate = startOfLocalWeek(now);
-    const anchorOffset = (anchor.getDay() + 6) % 7;
-    candidate.setDate(candidate.getDate() + anchorOffset);
-    candidate.setHours(
-      anchor.getHours(),
-      anchor.getMinutes(),
-      anchor.getSeconds(),
-      anchor.getMilliseconds()
-    );
-    return candidate;
-  }
-
-  if (task.periodicity === 'monthly') {
-    return buildDateWithTime(
-      now.getFullYear(),
-      now.getMonth(),
-      anchor.getDate(),
-      anchor
-    );
-  }
-
-  if (task.periodicity === 'yearly') {
-    return buildDateWithTime(
-      now.getFullYear(),
-      anchor.getMonth(),
-      anchor.getDate(),
-      anchor
-    );
-  }
-
-  return anchor;
-};
-
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DUE_SOON_WINDOW_MS = 24 * HOUR_MS;
@@ -855,9 +785,6 @@ const getNextDeadlineDate = (task: Task, now = new Date()) => {
   }
   return shiftRecurringDeadline(task, current, 1);
 };
-
-const isTaskAllowedInTodayFlow = (task: Task, date: Date) =>
-  task.periodicity === 'one-time' ? true : isTaskAllowedOnDate(task, date);
 
 const shouldSurfaceTaskInToday = (task: Task, now = new Date()) => {
   if (!isTaskAllowedInTodayFlow(task, now)) return false;
@@ -908,43 +835,6 @@ const shouldSurfaceTaskDueSoon = (task: Task, now = new Date()) => {
   if (!isTaskAllowedInTodayFlow(task, now)) return false;
   if (task.bucket === 'today' || shouldSurfaceTaskInToday(task, now)) return false;
   return Boolean(getDueSoonMeta(getNextDeadlineDate(task, now), now));
-};
-
-const getTaskPeriodKey = (task: Task, date: Date) => {
-  if (task.periodicity === 'one-time') return 'one-time';
-  if (task.periodicity === 'daily') {
-    return `day:${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-  }
-  if (task.periodicity === 'weekly') {
-    const weekStart = startOfLocalWeek(date);
-    return `week:${weekStart.getFullYear()}-${pad2(weekStart.getMonth() + 1)}-${pad2(
-      weekStart.getDate()
-    )}`;
-  }
-  if (task.periodicity === 'monthly') {
-    return `month:${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
-  }
-  if (task.periodicity === 'yearly') {
-    const yearStart = startOfLocalYear(date);
-    return `year:${yearStart.getFullYear()}`;
-  }
-  return 'unknown';
-};
-
-const getLatestEventForTaskPeriod = (task: Task, events: LedgerEvent[], referenceDate: Date) => {
-  const targetKey = getTaskPeriodKey(task, referenceDate);
-  let latest: LedgerEvent | null = null;
-  let latestTime = NaN;
-  for (const event of events) {
-    const eventTime = parseEventTimestamp(event.createdAt);
-    if (Number.isNaN(eventTime)) continue;
-    if (getTaskPeriodKey(task, new Date(eventTime)) !== targetKey) continue;
-    if (!latest || Number.isNaN(latestTime) || latestTime < eventTime) {
-      latest = event;
-      latestTime = eventTime;
-    }
-  }
-  return latest;
 };
 
 const getReminderDate = (deadline: Date | null, offsetMinutes?: number) => {
@@ -1141,8 +1031,7 @@ function TaskProgressControls({
   );
 }
 
-const getTaskValue = (task: Task) =>
-  typeof task.xpOverride === 'number' ? task.xpOverride : xpForTask(task);
+const getTaskValue = (task: Task) => xpForTask(task);
 
 const getTaskValueToneClass = (taskValue: number) => {
   const normalized = Math.max(1, Math.min(10, Math.round(taskValue)));
@@ -1388,19 +1277,6 @@ function SkillTagsInput({
     </div>
   );
 }
-
-const isUndoEvent = (event: LedgerEvent) =>
-  event.note === 'TASK_UNDO' ||
-  event.note === 'undo' ||
-  event.meta?.eventType === 'TASK_UNDO';
-
-const isDoneEvent = (event: LedgerEvent) =>
-  event.note === 'TASK_DONE' ||
-  event.meta?.eventType === 'TASK_DONE';
-
-const isMissedEvent = (event: LedgerEvent) =>
-  event.note === 'TASK_MISSED' ||
-  event.meta?.eventType === 'TASK_MISSED';
 
 function AddTaskModal({
   open,
@@ -2186,6 +2062,7 @@ function QueueSection({
 
 type CompletedTodayEntry = {
   task: Task;
+  eventId: string;
   completedAtLabel: string;
   occurredAt: number;
   xpDelta: number;
@@ -2378,7 +2255,7 @@ function CompletedTodaySection({
   historyExpanded: boolean;
   onToggle: () => void;
   onToggleHistory: () => void;
-  onUndo: (task: Task) => void;
+  onUndo: (entry: CompletedTodayEntry) => void;
   onUndoHistory: (entry: CompletedHistoryEntry) => void;
   busyTaskId: string | null;
   busyHistoryEventId: string | null;
@@ -2436,7 +2313,7 @@ function CompletedTodaySection({
                     </div>
                     <button
                       type="button"
-                      onClick={() => onUndo(entry.task)}
+                      onClick={() => onUndo(entry)}
                       className="tm-button tm-button-ghost tm-button-sm tm-completed-today-undo"
                       disabled={busyTaskId === entry.task.id}
                     >
@@ -3123,7 +3000,21 @@ function ExecutionTaskCard({
   );
 }
 
-export function TodayPage({ onOpenRewards }: TodayPageProps) {
+function TodayTaskWorkspace({
+  horizontal,
+  children
+}: {
+  horizontal: boolean;
+  children: ReactNode;
+}) {
+  return horizontal ? <div className="tm-today-work-column">{children}</div> : <>{children}</>;
+}
+
+export function TodayPage({
+  onOpenRewards,
+  elegantProgressRingEnabled = true,
+  instrumentHorizontalLayout = false
+}: TodayPageProps) {
   const { locale } = useLocale();
   const copy = TODAY_COPY[locale];
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -3261,15 +3152,11 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
       : [];
     const today = new Date();
     const tasksById = new Map(t.map((task) => [task.id, task]));
-    const eventsByTaskId = new Map<string, LedgerEvent[]>();
     const latestByTaskIdToday = new Map<string, LedgerEvent>();
     for (const event of eventsData) {
       if (event.kind !== 'task' || !event.taskId) continue;
       const task = tasksById.get(event.taskId);
       if (!task) continue;
-      const taskEvents = eventsByTaskId.get(event.taskId) ?? [];
-      taskEvents.push(event);
-      eventsByTaskId.set(event.taskId, taskEvents);
       const eventTime = parseEventTimestamp(event.createdAt);
       if (Number.isNaN(eventTime)) continue;
       const eventDate = new Date(eventTime);
@@ -3283,42 +3170,12 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
       }
     }
     let earnedToday = 0;
-    const completedToday = new Set<string>();
-    for (const [taskId, event] of latestByTaskIdToday.entries()) {
+    for (const event of latestByTaskIdToday.values()) {
       if (isUndoEvent(event)) continue;
       earnedToday += event.deltaXp;
-      if (isMissedEvent(event)) {
-        continue;
-      }
-      if (event.deltaXp > 0) {
-        completedToday.add(taskId);
-      }
     }
-    const nextStatusById: Record<string, TaskStatus> = {};
-    for (const task of t) {
-      if (task.archived) {
-        nextStatusById[task.id] = 'completed';
-        continue;
-      }
-      const latest = getLatestEventForTaskPeriod(task, eventsByTaskId.get(task.id) ?? [], today);
-      if (latest && !isUndoEvent(latest)) {
-        if (isMissedEvent(latest)) {
-          nextStatusById[task.id] = 'missed';
-          continue;
-        }
-        if (latest.deltaXp > 0) {
-          nextStatusById[task.id] = 'completed';
-          continue;
-        }
-      }
-      if (!isTaskAllowedInTodayFlow(task, today)) {
-        nextStatusById[task.id] = 'pending';
-        continue;
-      }
-      const currentDeadline = getCurrentPeriodDeadline(task, today);
-      nextStatusById[task.id] =
-        currentDeadline && currentDeadline.getTime() < today.getTime() ? 'overdue' : 'pending';
-    }
+    const completedToday = getCompletedTodayTaskIds(t, eventsData, today);
+    const nextStatusById = buildTaskStatusById(t, eventsData, today);
     setTasks(t);
     setLedgerEvents(eventsData);
     setRewards(rewardsData);
@@ -3598,6 +3455,7 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
         const occurredAt = parseEventTimestamp(event.createdAt);
         return {
           task,
+          eventId: event.id,
           occurredAt,
           completedAtLabel: formatTimeOfDay(event.createdAt, locale) ?? '',
           xpDelta: Math.max(0, Math.trunc(event.deltaXp))
@@ -3847,6 +3705,7 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
       const result = await logTaskEvent(task, missed ? 'TASK_MISSED' : 'TASK_DONE', occurredAt);
       await load();
       if (!missed) {
+        emitElegantSound({ type: 'complete' });
         const completionReward = getCompletionRewardText(task);
         setCompletionFeedback({
           id: result.projectBonus?.eventId ?? result.event.id,
@@ -3934,11 +3793,13 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
     setLogDateTask(null);
   };
 
-  const undoTask = async (task: Task) => {
+  const undoTask = async (entry: CompletedTodayEntry) => {
+    const { task } = entry;
     setLoggingTaskId(task.id);
     try {
-      await logTaskEvent(task, 'TASK_UNDO', Date.now());
+      await logTaskEvent(task, 'TASK_UNDO', Date.now(), { reversesEventId: entry.eventId });
       await load();
+      emitElegantSound({ type: 'undo' });
     } catch (error) {
       await showAppAlert(copy.unableUndoTask);
       await load();
@@ -3995,6 +3856,7 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
         await showAppAlert(copy.taskDeletedLedgerFailed);
       }
       await load();
+      emitElegantSound({ type: 'remove' });
     } catch (error) {
       await showAppAlert(copy.failedDeleteTask);
     } finally {
@@ -4343,8 +4205,8 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
         historyExpanded={showCompletedHistory}
         onToggle={() => setShowCompletedToday((prev) => !prev)}
         onToggleHistory={() => setShowCompletedHistory((prev) => !prev)}
-        onUndo={(task) => {
-          void undoTask(task);
+        onUndo={(entry) => {
+          void undoTask(entry);
         }}
         onUndoHistory={(entry) => {
           void undoHistoryEntry(entry);
@@ -4438,7 +4300,9 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
       className="tm-today-summary-layout"
     >
       <section
-        className={`tm-panel-soft tm-summary-panel tm-today-day-card ${completionFeedback ? 'tm-summary-panel-active' : ''}`}
+        className={`tm-panel-soft tm-summary-panel tm-today-day-card${
+          completionFeedback ? ' tm-summary-panel-active' : ''
+        }${!elegantProgressRingEnabled ? ' tm-today-day-card-ring-hidden' : ''}`}
         data-hand-asset-id="today-day-card"
       >
         <header className="tm-elegant-today-context">
@@ -4446,7 +4310,37 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
             <p className="tm-elegant-today-context-date">{formatTodayHeroDate(locale)}</p>
             <h1>{copy.elegant.todayTitle}</h1>
           </div>
-          <p className="tm-elegant-day-card-label">{copy.elegant.dayPlan}</p>
+          <div className="tm-elegant-today-context-meta">
+            <p className="tm-elegant-day-card-label">{copy.elegant.dayPlan}</p>
+            {!elegantProgressRingEnabled ? (
+              <div
+                className="tm-elegant-today-inline-progress"
+                role="progressbar"
+                aria-label={copy.dayProgress.aria}
+                aria-valuenow={dayProgressPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuetext={copy.elegant.dayProgressAria(
+                  completedTodayCount,
+                  todayLoopTotalCount,
+                  dayProgressPercent,
+                  statsRemainingCount,
+                  statsOverdueCount
+                )}
+              >
+                <span className="tm-elegant-today-inline-count">
+                  <span>{copy.elegant.completed}</span>
+                  <strong>
+                    {completedTodayCount}
+                    <small>/{todayLoopTotalCount}</small>
+                  </strong>
+                </span>
+                <span className="tm-elegant-today-inline-percent">
+                  {copy.elegant.dayPercent(dayProgressPercent)}
+                </span>
+              </div>
+            ) : null}
+          </div>
         </header>
         <div className="tm-today-summary-header">
           <div className="min-w-0">
@@ -4460,75 +4354,95 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
           overdue={statsOverdueCount}
           labels={copy.dayProgress}
         />
-        <div className="tm-elegant-day-progress-only">
-          <div className="tm-today-day-progress-stage">
-            <div
-              className={`tm-today-day-progress-ring ${
-                dayProgressPercent > 0 ? 'tm-today-day-progress-ring-active' : ''
-              }`}
-              role="progressbar"
-              aria-label={copy.dayProgress.aria}
-              aria-valuenow={dayProgressPercent}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuetext={copy.elegant.dayProgressAria(
-                completedTodayCount,
-                todayLoopTotalCount,
-                dayProgressPercent,
-                statsRemainingCount,
-                statsOverdueCount
-              )}
-              style={
-                {
-                  '--tm-day-progress-angle': `${dayProgressPercent * 3.6}deg`,
-                  '--tm-day-progress-percent': `${dayProgressPercent}%`,
-                  '--tm-day-progress-start-soft-stop': `${Math.min(dayProgressPercent * 0.18, 0.6)}%`,
-                  '--tm-day-progress-start-mid-stop': `${Math.min(dayProgressPercent * 0.4, 1.4)}%`,
-                  '--tm-day-progress-start-solid-stop': `${Math.min(dayProgressPercent * 0.68, 2.4)}%`,
-                  '--tm-day-progress-soft-stop': `${Math.max(dayProgressPercent - 9, 0)}%`,
-                  '--tm-day-progress-mid-stop': `${Math.max(dayProgressPercent - 5, 0)}%`,
-                  '--tm-day-progress-fade-stop': `${Math.max(dayProgressPercent - 2.5, 0)}%`,
-                  '--tm-day-progress-fade-soft-stop': `${Math.max(dayProgressPercent - 0.8, 0)}%`,
-                  '--tm-day-progress-glow-start': `${Math.max(dayProgressPercent - 12, 0)}%`,
-                  '--tm-day-progress-glow-mid': `${Math.max(dayProgressPercent - 4, 0)}%`,
-                  '--tm-day-progress-glow-tail': `${Math.min(dayProgressPercent + 3, 100)}%`,
-                  '--tm-day-progress-glow-wide': `${Math.min(dayProgressPercent + 9, 100)}%`,
-                  '--tm-day-progress-glow-end': `${Math.min(dayProgressPercent + 15, 100)}%`
-                } as CSSProperties
-              }
-            >
-              <img
-                src={dayRing25}
-                alt=""
-                aria-hidden="true"
-                draggable={false}
-                className="tm-today-day-progress-asset tm-today-day-progress-track"
-              />
-              <span className="tm-elegant-dial-track" aria-hidden="true" />
-              <span className="tm-elegant-dial-glow" aria-hidden="true" />
-              <span className="tm-today-day-progress-live-arc" aria-hidden="true" />
-              <span className="tm-elegant-dial-sparks" aria-hidden="true" />
-              <img
-                key={dayProgressAsset}
-                src={dayProgressAsset}
-                alt=""
-                aria-hidden="true"
-                draggable={false}
-                className="tm-today-day-progress-asset tm-today-day-progress-art"
-              />
-              <span className="tm-today-day-progress-content">
-                <span className="tm-today-day-progress-caption">{copy.elegant.completed}</span>
-                <span className="tm-today-day-progress-value">
-                  <strong>{completedTodayCount}</strong>
-                  <span>/{todayLoopTotalCount}</span>
+        {elegantProgressRingEnabled ? (
+          <div className="tm-elegant-day-progress-only">
+            <div className="tm-today-day-progress-stage">
+              <div
+                className={`tm-today-day-progress-ring ${
+                  dayProgressPercent > 0 ? 'tm-today-day-progress-ring-active' : ''
+                }`}
+                role="progressbar"
+                aria-label={copy.dayProgress.aria}
+                aria-valuenow={dayProgressPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuetext={copy.elegant.dayProgressAria(
+                  completedTodayCount,
+                  todayLoopTotalCount,
+                  dayProgressPercent,
+                  statsRemainingCount,
+                  statsOverdueCount
+                )}
+                style={
+                  {
+                    '--tm-day-progress-angle': `${dayProgressPercent * 3.6}deg`,
+                    '--tm-day-progress-percent': `${dayProgressPercent}%`,
+                    '--tm-day-progress-start-soft-stop': `${Math.min(dayProgressPercent * 0.18, 0.6)}%`,
+                    '--tm-day-progress-start-mid-stop': `${Math.min(dayProgressPercent * 0.4, 1.4)}%`,
+                    '--tm-day-progress-start-solid-stop': `${Math.min(dayProgressPercent * 0.68, 2.4)}%`,
+                    '--tm-day-progress-soft-stop': `${Math.max(dayProgressPercent - 9, 0)}%`,
+                    '--tm-day-progress-mid-stop': `${Math.max(dayProgressPercent - 5, 0)}%`,
+                    '--tm-day-progress-fade-stop': `${Math.max(dayProgressPercent - 2.5, 0)}%`,
+                    '--tm-day-progress-fade-soft-stop': `${Math.max(dayProgressPercent - 0.8, 0)}%`,
+                    '--tm-day-progress-glow-start': `${Math.max(dayProgressPercent - 12, 0)}%`,
+                    '--tm-day-progress-glow-mid': `${Math.max(dayProgressPercent - 4, 0)}%`,
+                    '--tm-day-progress-glow-tail': `${Math.min(dayProgressPercent + 3, 100)}%`,
+                    '--tm-day-progress-glow-wide': `${Math.min(dayProgressPercent + 9, 100)}%`,
+                    '--tm-day-progress-glow-end': `${Math.min(dayProgressPercent + 15, 100)}%`
+                  } as CSSProperties
+                }
+              >
+                <img
+                  src={dayRing25}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  className="tm-today-day-progress-asset tm-today-day-progress-track"
+                />
+                <span className="tm-elegant-dial-track" aria-hidden="true" />
+                <span className="tm-elegant-dial-glow" aria-hidden="true" />
+                <span className="tm-today-day-progress-live-arc" aria-hidden="true" />
+                <span className="tm-elegant-dial-sparks" aria-hidden="true" />
+                <img
+                  key={dayProgressAsset}
+                  src={dayProgressAsset}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  className="tm-today-day-progress-asset tm-today-day-progress-art"
+                />
+                {dayProgressPercent > 75 ? (
+                  <span
+                    className="tm-today-day-progress-asset tm-today-day-progress-art tm-today-day-progress-overflow-art"
+                    aria-hidden="true"
+                  >
+                    <img
+                      src={dayRing75}
+                      alt=""
+                      draggable={false}
+                      className="tm-today-day-progress-overflow-asset"
+                    />
+                  </span>
+                ) : null}
+                <span className="tm-instrument-dial-needle" aria-hidden="true">
+                  <span className="tm-instrument-dial-needle-blade" />
+                  <span className="tm-instrument-dial-needle-counterweight" />
+                  <span className="tm-instrument-dial-needle-hub" />
                 </span>
-                <span className="tm-today-day-progress-percent">
-                  {copy.elegant.dayPercent(dayProgressPercent)}
+                <span className="tm-today-day-progress-content">
+                  <span className="tm-today-day-progress-caption">{copy.elegant.completed}</span>
+                  <span className="tm-today-day-progress-value">
+                    <strong>{completedTodayCount}</strong>
+                    <span>/{todayLoopTotalCount}</span>
+                  </span>
+                  <span className="tm-today-day-progress-percent">
+                    {copy.elegant.dayPercent(dayProgressPercent)}
+                  </span>
                 </span>
-              </span>
+              </div>
             </div>
           </div>
-        </div>
+        ) : null}
         <div className="tm-today-mini-metrics">
           <div className="tm-today-mini-metric tm-today-mini-metric-done">
             <p className="tm-today-mini-label">{copy.done}</p>
@@ -4559,6 +4473,8 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
       <div className="tm-today-content tm-today-shell max-w-5xl mx-auto px-2 pt-1 pb-1">
         <div className="tm-frame tm-reveal tm-today-quest-log space-y-4 px-2 pt-1 pb-2">
           {topSummarySection}
+
+          <TodayTaskWorkspace horizontal={instrumentHorizontalLayout}>
 
           <section className="tm-panel tm-today-toolbar p-4 space-y-3">
             <div className="tm-today-action-row">
@@ -4782,8 +4698,8 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
                       historyExpanded={showCompletedHistory}
                       onToggle={() => setShowCompletedToday((prev) => !prev)}
                       onToggleHistory={() => setShowCompletedHistory((prev) => !prev)}
-                      onUndo={(task) => {
-                        void undoTask(task);
+                      onUndo={(entry) => {
+                        void undoTask(entry);
                       }}
                       onUndoHistory={(entry) => {
                         void undoHistoryEntry(entry);
@@ -4946,6 +4862,7 @@ export function TodayPage({ onOpenRewards }: TodayPageProps) {
               )}
             </section>
           )}
+          </TodayTaskWorkspace>
         </div>
       </div>
       {completionFloatFx ? <TaskCompletionFloatFx key={completionFloatFx.id} fx={completionFloatFx} /> : null}

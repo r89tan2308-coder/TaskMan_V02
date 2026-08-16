@@ -27,10 +27,29 @@ import {
   setPetMotionMode,
   type PetMotionMode
 } from './features/pet/petPreferences';
+import {
+  DEFAULT_ELEGANT_INTERFACE_SCALE,
+  DEFAULT_ELEGANT_SOUNDS_ENABLED,
+  getElegantInterfaceScale,
+  getElegantProgressRingEnabled,
+  getElegantSoundsEnabled,
+  setElegantInterfaceScale,
+  setElegantProgressRingEnabled,
+  setElegantSoundsEnabled,
+  type ElegantInterfaceScale
+} from './features/elegant/elegantPreferences';
+import { ElegantSoundRuntime } from './features/elegant/ElegantSoundRuntime';
+import { AppOrientationGuard } from './features/orientation/AppOrientationGuard';
+import {
+  applyAppOrientation,
+  getAppOrientationMode,
+  setAppOrientationMode,
+  type AppOrientationMode
+} from './features/orientation/orientationPreferences';
 import { refreshAppBadge, startAppBadgeDayRolloverRefresh } from './services/appBadgeService';
 import { startReminderRuntime } from './services/reminderService';
 
-type InterfaceTheme = 'classic' | 'elegant' | 'vault' | 'handwritten' | 'hud';
+type InterfaceTheme = 'classic' | 'elegant' | 'vault' | 'handwritten' | 'hud' | 'instrument';
 
 const INTERFACE_THEME_META_KEY = 'interfaceTheme';
 const HANDWRITTEN_BG_META_KEY = 'handwrittenBackground';
@@ -78,7 +97,8 @@ const isInterfaceTheme = (value: unknown): value is InterfaceTheme =>
   value === 'elegant' ||
   value === 'vault' ||
   value === 'handwritten' ||
-  value === 'hud';
+  value === 'hud' ||
+  value === 'instrument';
 
 const isProgressTab = (value: unknown): value is ProgressTab =>
   value === 'skills' || value === 'shop' || value === 'analytics';
@@ -99,6 +119,14 @@ function App() {
   const [progressTab, setProgressTab] = useState<ProgressTab>('analytics');
   const [locale, setLocaleState] = useState<AppLocale>('ru');
   const [interfaceTheme, setInterfaceTheme] = useState<InterfaceTheme>('classic');
+  const [appOrientationMode, setAppOrientationModeState] =
+    useState<AppOrientationMode>('auto');
+  const [elegantProgressRingEnabled, setElegantProgressRingEnabledState] = useState(true);
+  const [elegantInterfaceScale, setElegantInterfaceScaleState] =
+    useState<ElegantInterfaceScale>(DEFAULT_ELEGANT_INTERFACE_SCALE);
+  const [elegantSoundsEnabled, setElegantSoundsEnabledState] = useState(
+    DEFAULT_ELEGANT_SOUNDS_ENABLED
+  );
   const [handwrittenBackground, setHandwrittenBackground] = useState<string | null>(null);
   const [petEnabled, setPetEnabledState] = useState(true);
   const [petMotionMode, setPetMotionModeState] = useState<PetMotionMode>('full');
@@ -116,14 +144,22 @@ function App() {
         savedProgressTab,
         savedLocale,
         savedPetEnabled,
-        savedPetMotionMode
+        savedPetMotionMode,
+        savedElegantProgressRingEnabled,
+        savedElegantInterfaceScale,
+        savedElegantSoundsEnabled,
+        savedAppOrientationMode
       ] = await Promise.all([
         getAppMetaValue<unknown>(INTERFACE_THEME_META_KEY),
         getAppMetaValue<unknown>(HANDWRITTEN_BG_META_KEY),
         getAppMetaValue<unknown>(PROGRESS_TAB_META_KEY),
         getAppMetaValue<unknown>(APP_LOCALE_META_KEY),
         getPetEnabled(),
-        getPetMotionMode()
+        getPetMotionMode(),
+        getElegantProgressRingEnabled(),
+        getElegantInterfaceScale(),
+        getElegantSoundsEnabled(),
+        getAppOrientationMode()
       ]);
       if (isInterfaceTheme(savedTheme)) {
         setInterfaceTheme(savedTheme);
@@ -139,6 +175,10 @@ function App() {
       }
       setPetEnabledState(savedPetEnabled);
       setPetMotionModeState(savedPetMotionMode);
+      setElegantProgressRingEnabledState(savedElegantProgressRingEnabled);
+      setElegantInterfaceScaleState(savedElegantInterfaceScale);
+      setElegantSoundsEnabledState(savedElegantSoundsEnabled);
+      setAppOrientationModeState(savedAppOrientationMode);
     };
     void loadPreferences();
   }, []);
@@ -146,12 +186,15 @@ function App() {
   useEffect(() => {
     void refreshAppBadge();
     const stopBadgeRolloverRefresh = startAppBadgeDayRolloverRefresh();
-    const stopReminderRuntime = startReminderRuntime();
     return () => {
       stopBadgeRolloverRefresh();
-      stopReminderRuntime();
     };
   }, []);
+
+  useEffect(() => {
+    if (route === 'tetris') return;
+    return startReminderRuntime();
+  }, [route]);
 
   useEffect(() => {
     document.documentElement.classList.toggle(
@@ -162,7 +205,8 @@ function App() {
       'tm-font-scale-elegant',
       interfaceTheme === 'elegant'
     );
-  }, [interfaceTheme]);
+    document.documentElement.dataset.tmElegantScale = String(elegantInterfaceScale);
+  }, [elegantInterfaceScale, interfaceTheme]);
 
   useEffect(() => {
     if (route === 'tetris' && !isTetrisAccessible) {
@@ -266,6 +310,26 @@ function App() {
     await setAppMetaValue(INTERFACE_THEME_META_KEY, next);
   };
 
+  const handleElegantProgressRingEnabledChange = async (enabled: boolean) => {
+    setElegantProgressRingEnabledState(enabled);
+    await setElegantProgressRingEnabled(enabled);
+  };
+
+  const handleElegantInterfaceScaleChange = async (scale: ElegantInterfaceScale) => {
+    setElegantInterfaceScaleState(scale);
+    await setElegantInterfaceScale(scale);
+  };
+
+  const handleElegantSoundsEnabledChange = async (enabled: boolean) => {
+    setElegantSoundsEnabledState(enabled);
+    await setElegantSoundsEnabled(enabled);
+  };
+
+  const handleAppOrientationModeChange = async (mode: AppOrientationMode) => {
+    setAppOrientationModeState(mode);
+    await Promise.all([setAppOrientationMode(mode), applyAppOrientation(mode)]);
+  };
+
   const handleLocaleChange = async (next: AppLocale) => {
     setLocaleState(next);
     await setAppMetaValue(APP_LOCALE_META_KEY, next);
@@ -314,6 +378,8 @@ function App() {
       ? 'tm-theme-handwritten'
       : interfaceTheme === 'hud'
       ? 'tm-theme-hud'
+      : interfaceTheme === 'instrument'
+      ? 'tm-theme-instrument'
       : '';
   const handwrittenStyle =
     interfaceTheme === 'handwritten'
@@ -329,7 +395,7 @@ function App() {
     <div
       className={`tm-app ${route === 'today' ? 'tm-app-today' : ''} ${
         route === 'progress' ? 'tm-app-progress' : ''
-      } ${
+      } ${route === 'tetris' ? 'tm-app-tetris' : ''} ${
         route === 'progress' && progressTab === 'analytics'
           ? 'tm-app-progress-analytics'
           : ''
@@ -414,7 +480,15 @@ function App() {
             </div>
           </div>
         </nav>
-        {route === 'today' && <TodayPage onOpenRewards={handleOpenRewards} />}
+        {route === 'today' && (
+          <TodayPage
+            onOpenRewards={handleOpenRewards}
+            elegantProgressRingEnabled={
+              interfaceTheme === 'instrument' || elegantProgressRingEnabled
+            }
+            instrumentHorizontalLayout={interfaceTheme === 'instrument'}
+          />
+        )}
         {route === 'projects' && <ProjectsPage />}
         {route === 'progress' && (
           <ProgressPage tab={progressTab} onTabChange={handleProgressTabChange} />
@@ -429,6 +503,14 @@ function App() {
             onNavigate={(target) => setRoute(target)}
             interfaceTheme={interfaceTheme}
             onInterfaceChange={handleInterfaceChange}
+            appOrientationMode={appOrientationMode}
+            onAppOrientationModeChange={handleAppOrientationModeChange}
+            elegantProgressRingEnabled={elegantProgressRingEnabled}
+            onElegantProgressRingEnabledChange={handleElegantProgressRingEnabledChange}
+            elegantInterfaceScale={elegantInterfaceScale}
+            onElegantInterfaceScaleChange={handleElegantInterfaceScaleChange}
+            elegantSoundsEnabled={elegantSoundsEnabled}
+            onElegantSoundsEnabledChange={handleElegantSoundsEnabledChange}
             handwrittenBackground={handwrittenBackground}
             onHandwrittenBackgroundChange={handleHandwrittenBackgroundChange}
             petEnabled={petEnabled}
@@ -452,8 +534,16 @@ function App() {
             <TetrisPage onBack={() => setRoute('settings')} />
           </Suspense>
         ) : null}
+        <ElegantSoundRuntime
+          enabled={interfaceTheme === 'elegant' && elegantSoundsEnabled}
+        />
+        <AppOrientationGuard
+          mode={appOrientationMode}
+          locale={locale}
+          onUseAutomatic={() => handleAppOrientationModeChange('auto')}
+        />
         <AppPet
-          enabled={FEATURE_FLAGS.petCompanion && petEnabled}
+          enabled={FEATURE_FLAGS.petCompanion && petEnabled && route !== 'tetris'}
           motionMode={petMotionMode}
           positionResetKey={petPositionResetKey}
           baseState="idle"

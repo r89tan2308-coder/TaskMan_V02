@@ -2720,12 +2720,56 @@
   }
 
   .tm-line-chart-dot {
+    display: none;
     fill: #f5de9a;
     stroke: #c2842e;
     stroke-width: 0.35;
     transition: transform 120ms ease, fill 120ms ease, stroke 120ms ease;
     transform-box: fill-box;
     transform-origin: center;
+  }
+
+  /* The chart SVG is intentionally stretched to fill a wide plot. Native SVG
+     circles stretch with it, so render visual markers in this square HTML layer. */
+  .tm-analytics-point-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: block;
+    pointer-events: none;
+  }
+
+  .tm-analytics-point {
+    position: absolute;
+    width: 1.1rem;
+    height: 1.1rem;
+    border-radius: 50%;
+    background: transparent;
+    transform: translate(-50%, -50%);
+  }
+
+  .tm-analytics-point::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 0.36rem;
+    height: 0.36rem;
+    box-sizing: border-box;
+    border: 1px solid var(--tm-chart-accent);
+    border-radius: 50%;
+    background: var(--tm-chart-selected-bg);
+    box-shadow: 0 0 0 2px rgba(8, 7, 6, 0.62);
+    transform: translate(-50%, -50%);
+    transition: width 120ms ease, height 120ms ease, background 120ms ease, box-shadow 120ms ease;
+  }
+
+  .tm-analytics-point--active::before {
+    width: 0.58rem;
+    height: 0.58rem;
+    border-color: var(--tm-chart-accent-strong);
+    background: var(--tm-chart-accent-strong);
+    box-shadow: 0 0 0 2px var(--tm-chart-selected-bg), 0 0 0.5rem var(--tm-chart-glow);
   }
 
   .tm-line-chart-hit {
@@ -5601,6 +5645,49 @@
   outline-offset: 2px;
 }
 
+@media (max-width: 640px) {
+  .tm-today-toolbar,
+  .tm-today-action-row,
+  .tm-today-search {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .tm-today-action-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 0.45rem;
+  }
+
+  .tm-today-action-row > :first-child {
+    grid-column: 1;
+    grid-row: 2;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .tm-today-search {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 100%;
+    max-width: none;
+  }
+
+  .tm-today-add-task {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  :is(.tm-today-filter-button, .tm-today-add-task) {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    justify-content: center;
+    white-space: normal;
+  }
+}
+
 @media (max-width: 420px) {
   .tm-today-action-row {
     gap: 0.45rem;
@@ -6680,10 +6767,14 @@
 }
 
 .tm-app.tm-theme-classic.tm-app-today {
+  background-color: #17130f;
   background-image:
-    linear-gradient(180deg, rgba(12, 13, 15, 0.86), rgba(9, 9, 10, 0.94)),
+    linear-gradient(180deg, rgba(12, 13, 15, 0.54), rgba(9, 9, 10, 0.7)),
     url('./assets/parchment-texture.png');
-  background-blend-mode: normal, multiply;
+  background-size: cover, cover;
+  background-position: center top, center top;
+  background-repeat: no-repeat, no-repeat;
+  background-blend-mode: normal, normal;
 }
 
 .tm-app.tm-theme-classic::before {
@@ -8264,4 +8355,62 @@
     font-size: 0.64rem;
     line-height: 1.05;
   }
+}
+
+/* Orientation guard: used when the platform cannot enforce Screen Orientation API locks. */
+.tm-app > .tm-orientation-guard,
+.tm-app.tm-theme-classic > .tm-orientation-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 12000;
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding:
+    max(1rem, env(safe-area-inset-top))
+    max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom))
+    max(1rem, env(safe-area-inset-left));
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 28%, rgba(190, 144, 72, 0.16), transparent 18rem),
+    rgba(7, 8, 10, 0.985);
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+.tm-orientation-guard-card {
+  display: grid;
+  justify-items: center;
+  width: min(100%, 28rem);
+  gap: 0.9rem;
+  padding: clamp(1.25rem, 5vw, 2rem);
+  border: 1px solid rgba(214, 172, 101, 0.42);
+  border-radius: 1rem;
+  background: rgba(18, 18, 18, 0.94);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.62);
+  text-align: center;
+}
+
+.tm-orientation-phone {
+  display: grid;
+  place-items: center;
+  width: 3.4rem;
+  height: 5.6rem;
+  border: 0.22rem solid currentColor;
+  border-radius: 0.65rem;
+  color: rgba(232, 198, 125, 0.9);
+  transition: width 180ms ease, height 180ms ease;
+}
+
+.tm-orientation-phone-landscape {
+  width: 5.6rem;
+  height: 3.4rem;
+}
+
+.tm-orientation-phone span {
+  width: 0.42rem;
+  height: 0.42rem;
+  border-radius: 999px;
+  background: currentColor;
 }

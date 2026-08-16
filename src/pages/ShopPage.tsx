@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Reward } from '../entities/reward/types';
 import { getXpBalance } from '../services/xpService';
-import { addEvent, listEvents } from '../db/repositories/ledgerRepo';
+import { listEvents } from '../db/repositories/ledgerRepo';
 import { getAppMetaValue, setAppMetaValue } from '../db/repositories/appMetaRepo';
 import { LedgerEvent } from '../entities/ledger/types';
 import { db } from '../db';
+import { purchaseReward } from '../services/rewardPurchaseService';
 import { showAppAlert, showAppConfirm } from '../components/AppDialog';
+import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
 
 const generateId = (): string => {
@@ -59,6 +61,7 @@ const SHOP_COPY = {
     saveFailed: 'Не удалось сохранить покупку.',
     addFailed: 'Не удалось добавить покупку.',
     deleteFailed: 'Не удалось удалить покупку.',
+    purchaseFailed: 'Не удалось выполнить покупку. Баланс или условия могли измениться.',
     cooldownUnits: {
       hour: 'ч',
       minute: 'м'
@@ -102,6 +105,7 @@ const SHOP_COPY = {
     saveFailed: 'Could not save the reward.',
     addFailed: 'Could not add the reward.',
     deleteFailed: 'Could not delete the reward.',
+    purchaseFailed: 'Could not complete the purchase. The balance or conditions may have changed.',
     cooldownUnits: {
       hour: 'h',
       minute: 'm'
@@ -117,6 +121,7 @@ export function ShopPage() {
   const [xp, setXp] = useState(0);
   const [loading, setLoading] = useState(true);
   const [purchasing, setPurchasing] = useState<string | null>(null);
+  const purchasingRef = useRef<string | null>(null);
   const [expandedRewardId, setExpandedRewardId] = useState<string | null>(null);
   const [pinnedRewardIds, setPinnedRewardIds] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
@@ -244,33 +249,20 @@ export function ShopPage() {
   };
 
   const buy = async (reward: Reward) => {
+    if (purchasingRef.current) return;
     if (xp < reward.cost) return;
-    const purchaseInfo = purchasesByReward.get(reward.id);
-    const isRepeatable = reward.repeatable !== false;
-    const purchaseCount = purchaseInfo?.count ?? 0;
-    const lastPurchaseAt = purchaseInfo?.lastAt ?? null;
-    const cooldownMs =
-      isRepeatable && reward.cooldownHours
-        ? reward.cooldownHours * 60 * 60 * 1000
-        : 0;
-    const onCooldown =
-      isRepeatable &&
-      cooldownMs > 0 &&
-      typeof lastPurchaseAt === 'number' &&
-      Date.now() - lastPurchaseAt < cooldownMs;
-    if (!isRepeatable && purchaseCount > 0) return;
-    if (onCooldown) return;
+    purchasingRef.current = reward.id;
     setPurchasing(reward.id);
-    await addEvent({
-      id: generateId(),
-      kind: 'reward',
-      rewardId: reward.id,
-      deltaXp: -reward.cost,
-      createdAt: new Date().toISOString(),
-      note: 'purchase'
-    });
-    await load();
-    setPurchasing(null);
+    try {
+      await purchaseReward(reward.id);
+      await load();
+      emitElegantSound({ type: 'confirm' });
+    } catch (error) {
+      await showAppAlert(copy.purchaseFailed);
+    } finally {
+      purchasingRef.current = null;
+      setPurchasing(null);
+    }
   };
 
   const startEdit = (reward: Reward) => {
@@ -319,6 +311,7 @@ export function ShopPage() {
       setEditRepeatable(true);
       setEditCooldown('');
       await load();
+      emitElegantSound({ type: 'confirm' });
     } catch (error) {
       await showAppAlert(copy.saveFailed);
     } finally {
@@ -352,6 +345,7 @@ export function ShopPage() {
       setNewRepeatable(true);
       setNewCooldown('');
       await load();
+      emitElegantSound({ type: 'confirm' });
     } catch (error) {
       await showAppAlert(copy.addFailed);
     } finally {
@@ -377,6 +371,7 @@ export function ShopPage() {
         setExpandedRewardId(null);
       }
       await load();
+      emitElegantSound({ type: 'remove' });
     } catch (error) {
       await showAppAlert(copy.deleteFailed);
     } finally {
@@ -474,7 +469,7 @@ export function ShopPage() {
                 const isLocked = lockedByRepeatable || onCooldown;
                 const disabled =
                   xp < reward.cost ||
-                  purchasing === reward.id ||
+                  purchasing !== null ||
                   isEditing ||
                   isLocked ||
                   isDeleting;

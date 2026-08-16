@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { deleteEvent, listEvents } from '../db/repositories/ledgerRepo';
+import { deleteEvent, isProtectedLedgerEvent, listEvents } from '../db/repositories/ledgerRepo';
 import { LedgerEvent } from '../entities/ledger/types';
 import { Task } from '../entities/task/types';
 import { listTasks } from '../services/tasksService';
@@ -15,7 +15,9 @@ const LEDGER_COPY = {
     deleteConfirm: 'Удалить это событие из журнала?',
     delete: 'Удалить',
     deleting: 'Удаление...',
-    deleteFailed: 'Не удалось удалить событие.'
+    deleteFailed: 'Не удалось удалить событие.',
+    projectCompletionBonus: (xp: string) => `Бонус за завершение проекта: ${xp}`,
+    protectedEvent: 'Системное событие'
   },
   en: {
     title: 'XP Ledger',
@@ -25,7 +27,9 @@ const LEDGER_COPY = {
     deleteConfirm: 'Delete this event from ledger?',
     delete: 'Delete',
     deleting: 'Deleting...',
-    deleteFailed: 'Failed to delete event.'
+    deleteFailed: 'Failed to delete event.',
+    projectCompletionBonus: (xp: string) => `Project completion bonus: ${xp}`,
+    protectedEvent: 'System event'
   }
 } satisfies Record<AppLocale, unknown>;
 
@@ -53,8 +57,11 @@ export function LedgerPage({ onBack }: { onBack: () => void }) {
     [tasks]
   );
 
+  const canDeleteEvent = (event: LedgerEvent) =>
+    (event.kind === 'task' || event.kind === 'adjustment') && !isProtectedLedgerEvent(event);
+
   const handleDelete = async (event: LedgerEvent) => {
-    if (event.kind !== 'task' && event.kind !== 'adjustment') return;
+    if (!canDeleteEvent(event)) return;
     const confirmed = await showAppConfirm({
       message: copy.deleteConfirm,
       confirmLabel: copy.delete,
@@ -100,10 +107,8 @@ export function LedgerPage({ onBack }: { onBack: () => void }) {
                 const isDeleting = deletingIds.includes(event.id);
                 const taskTitle = event.taskId ? tasksById.get(event.taskId) : undefined;
                 const metaTitle = typeof event.meta?.title === 'string' ? event.meta.title : undefined;
-                const bonusTitle =
-                  event.meta?.eventType === 'PROJECT_COMPLETION_BONUS'
-                    ? `Бонус за завершение проекта: ${xp}`
-                    : null;
+                const isProtectedEvent = isProtectedLedgerEvent(event);
+                const bonusTitle = isProtectedEvent ? copy.projectCompletionBonus(xp) : null;
                 const deleteTitle =
                   event.note === 'TASK_DELETE'
                     ? metaTitle
@@ -133,7 +138,7 @@ export function LedgerPage({ onBack }: { onBack: () => void }) {
                       >
                         {xp}
                       </p>
-                      {event.kind === 'task' || event.kind === 'adjustment' ? (
+                      {canDeleteEvent(event) ? (
                         <button
                           onClick={() => handleDelete(event)}
                           disabled={isDeleting}
@@ -141,6 +146,8 @@ export function LedgerPage({ onBack }: { onBack: () => void }) {
                         >
                           {isDeleting ? copy.deleting : copy.delete}
                         </button>
+                      ) : isProtectedEvent ? (
+                        <span className="tm-badge tm-chip">{copy.protectedEvent}</span>
                       ) : null}
                     </div>
                   </div>

@@ -14,6 +14,7 @@ import {
 } from '../logic/projects';
 import { buildTaskStatusById, TaskStatus } from '../logic/taskStatus';
 import { xpForTask } from '../logic/xp';
+import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
 import { createProject, listProjects, updateProject } from '../services/projectsService';
 import { ProjectCompletionBonusAward } from '../services/taskEventService';
 import {
@@ -177,8 +178,7 @@ const formatDeadline = (value?: string) => {
   )}`;
 };
 
-const getTaskValue = (task: Task) =>
-  typeof task.xpOverride === 'number' ? task.xpOverride : xpForTask(task);
+const getTaskValue = (task: Task) => xpForTask(task);
 
 const getTaskSortValue = (task: Task) =>
   typeof task.sortOrder === 'number' ? task.sortOrder : Date.parse(task.createdAt ?? '') || 0;
@@ -306,6 +306,7 @@ function ProjectModal({
         });
       }
       await onSaved();
+      emitElegantSound({ type: 'confirm' });
       onClose();
     } finally {
       setSaving(false);
@@ -712,6 +713,7 @@ export function ProjectsPage() {
     try {
       const result = await completeTask(task.id);
       await load();
+      emitElegantSound({ type: 'complete' });
       if (result.projectBonus) {
         setProjectCompletionAward(result.projectBonus);
       }
@@ -725,6 +727,7 @@ export function ProjectsPage() {
     try {
       await undoComplete(task.id);
       await load();
+      emitElegantSound({ type: 'undo' });
     } finally {
       setBusyTaskId(null);
     }

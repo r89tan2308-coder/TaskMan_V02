@@ -4,6 +4,22 @@ html.tm-font-scale-elegant {
   font-size: 16px;
 }
 
+html.tm-font-scale-elegant[data-tm-elegant-scale='90'] {
+  font-size: 14.4px;
+}
+
+html.tm-font-scale-elegant[data-tm-elegant-scale='100'] {
+  font-size: 16px;
+}
+
+html.tm-font-scale-elegant[data-tm-elegant-scale='110'] {
+  font-size: 17.6px;
+}
+
+html.tm-font-scale-elegant[data-tm-elegant-scale='120'] {
+  font-size: 19.2px;
+}
+
 /* Elegant-only elements stay out of every established theme. */
 .tm-elegant-today-hero,
 .tm-elegant-today-context,
@@ -52,7 +68,7 @@ html.tm-font-scale-elegant {
   color: var(--tm-elegant-text);
   color-scheme: dark;
   font-family: var(--tm-font-body);
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 500;
   line-height: 1.55;
   background:
@@ -611,6 +627,14 @@ html.tm-font-scale-elegant {
 .tm-app.tm-theme-elegant .tm-legend-fill {
   fill: rgba(180, 183, 138, 0.28);
   stroke: var(--tm-elegant-olive-bright);
+}
+
+@media (min-width: 641px) {
+  .tm-app.tm-theme-elegant .tm-skills-frame .tm-wheel-svg {
+    width: min(100%, 84vh, 620px);
+    max-width: min(100%, 84vh, 620px);
+    max-height: min(84vh, 620px);
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1529,6 +1553,11 @@ html.tm-font-scale-elegant {
   -webkit-backdrop-filter: blur(8px);
 }
 
+/* Keep the task editor above Elegant navigation without changing the pet layer. */
+.tm-app.tm-theme-elegant .tm-modal-overlay.tm-task-editor-overlay {
+  z-index: 240;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Responsive                                                                  */
 /* -------------------------------------------------------------------------- */
@@ -2006,7 +2035,8 @@ html.tm-font-scale-elegant {
   color: #8e8a82;
 }
 
-.tm-app.tm-theme-elegant .tm-tab::before {
+.tm-app.tm-theme-elegant .tm-tab[data-nav-tab]::before,
+.tm-app.tm-theme-elegant .tm-tab[data-progress-tab]::before {
   content: '';
   display: block;
   flex: 0 0 auto;
@@ -2041,6 +2071,31 @@ html.tm-font-scale-elegant {
 .tm-app.tm-theme-elegant .tm-tab[data-nav-tab='settings']::before {
   -webkit-mask-image: url('../assets/elegant/icons/settings.svg');
   mask-image: url('../assets/elegant/icons/settings.svg');
+}
+
+.tm-app.tm-theme-elegant .tm-tab[data-progress-tab='skills']::before {
+  -webkit-mask-image: url('../assets/elegant/icons/flame.svg');
+  mask-image: url('../assets/elegant/icons/flame.svg');
+}
+
+.tm-app.tm-theme-elegant .tm-tab[data-progress-tab='shop']::before {
+  -webkit-mask-image: url('../assets/elegant/icons/folder.svg');
+  mask-image: url('../assets/elegant/icons/folder.svg');
+}
+
+.tm-app.tm-theme-elegant .tm-tab[data-progress-tab='analytics']::before {
+  -webkit-mask-image: url('../assets/elegant/icons/chart.svg');
+  mask-image: url('../assets/elegant/icons/chart.svg');
+}
+
+.tm-app.tm-theme-elegant .tm-tab.tm-progress-tab {
+  gap: 0.3rem;
+}
+
+.tm-app.tm-theme-elegant .tm-tab.tm-progress-tab::before {
+  flex-basis: 0.9rem;
+  width: 0.9rem;
+  height: 0.9rem;
 }
 
 .tm-app.tm-theme-elegant .tm-tab-active,
@@ -2696,6 +2751,16 @@ html.tm-font-scale-elegant {
     height: 1.25rem;
   }
 
+  .tm-app.tm-theme-elegant .tm-tab.tm-progress-tab {
+    gap: 0.1rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-tab.tm-progress-tab::before {
+    flex-basis: 0.7rem;
+    width: 0.7rem;
+    height: 0.7rem;
+  }
+
   .tm-app.tm-theme-elegant .tm-tab-active,
   .tm-app.tm-theme-elegant .tm-tab-active:hover:not(:disabled) {
     color: var(--tm-elegant-champagne-bright);
@@ -2820,6 +2885,56 @@ html.tm-font-scale-elegant {
   );
 }
 
+/* The source artwork stops at 75%. Complete its final quarter with an internal,
+   already-lit quarter rotated beneath a progress mask to avoid endpoint seams. */
+.tm-app.tm-theme-elegant .tm-today-day-progress-overflow-art {
+  z-index: 3;
+  -webkit-mask-image: conic-gradient(
+    from 0deg,
+    transparent 0% 75%,
+    #000 75%,
+    #000 var(--tm-day-progress-mid-stop, 75%),
+    #000000cc var(--tm-day-progress-fade-stop, 75%),
+    #00000052 var(--tm-day-progress-fade-soft-stop, 75%),
+    transparent var(--tm-day-progress-percent, 75%),
+    transparent 100%
+  );
+  mask-image: conic-gradient(
+    from 0deg,
+    transparent 0% 75%,
+    #000 75%,
+    #000 var(--tm-day-progress-mid-stop, 75%),
+    #000000cc var(--tm-day-progress-fade-stop, 75%),
+    #00000052 var(--tm-day-progress-fade-soft-stop, 75%),
+    transparent var(--tm-day-progress-percent, 75%),
+    transparent 100%
+  );
+}
+
+.tm-app.tm-theme-elegant .tm-today-day-progress-overflow-asset {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  /* Compensate for the source raster's slightly asymmetric ring radii. */
+  transform-origin: 50% 50%;
+  transform: translate(0.469%, -0.469%) rotate(179.29deg) scale(1.0212);
+}
+
+.tm-app.tm-theme-elegant
+  .tm-today-day-progress-ring[aria-valuenow='100']
+  .tm-today-day-progress-art {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.tm-app.tm-theme-elegant
+  .tm-today-day-progress-ring[aria-valuenow='100']
+  .tm-today-day-progress-overflow-art {
+  -webkit-mask-image: conic-gradient(from 0deg, transparent 0% 75%, #000 75% 100%);
+  mask-image: conic-gradient(from 0deg, transparent 0% 75%, #000 75% 100%);
+}
+
 .tm-app.tm-theme-elegant .tm-elegant-dial-track,
 .tm-app.tm-theme-elegant .tm-elegant-dial-glow,
 .tm-app.tm-theme-elegant .tm-elegant-dial-sparks,
@@ -2859,10 +2974,6 @@ html.tm-font-scale-elegant {
 /* -------------------------------------------------------------------------- */
 /* Analytics: premium activity ledger                                         */
 /* -------------------------------------------------------------------------- */
-
-.tm-analytics-point-layer {
-  display: none;
-}
 
 .tm-app.tm-theme-elegant .tm-analytics-page {
   --tm-analytics-plot: #0b0c0a;
@@ -3817,21 +3928,159 @@ html.tm-font-scale-elegant {
 .tm-app.tm-theme-elegant .tm-today-day-card {
   min-height: 0;
   gap: 0;
-  padding: 0.625rem 1.125rem 1.25rem;
+  padding: 0.5rem 1.125rem 0.125rem;
 }
 
 .tm-app.tm-theme-elegant .tm-elegant-today-context {
-  padding: 0.1rem 0.2rem 0.45rem;
+  padding: 0.1rem 0.2rem 0.3rem;
 }
 
 .tm-app.tm-theme-elegant .tm-today-day-progress-stage {
-  min-height: calc(min(19rem, 76vw) + 2rem);
+  min-height: calc(min(19rem, 76vw) + 1.25rem);
   padding: 0;
+}
+
+/* Optically center the ring between the context divider and the card bottom. */
+.tm-app.tm-theme-elegant
+  .tm-today-day-progress-stage
+  > .tm-today-day-progress-ring {
+  transform: translateY(0.625rem);
 }
 
 @media (max-width: 390px) {
   .tm-app.tm-theme-elegant .tm-today-day-progress-stage {
-    min-height: calc(min(16rem, 76vw) + 2rem);
+    min-height: calc(min(16rem, 76vw) + 1.25rem);
+  }
+}
+
+/* Compact Today summary used when the decorative progress ring is disabled. */
+.tm-app.tm-theme-elegant .tm-today-day-card.tm-today-day-card-ring-hidden {
+  padding: 0.625rem 1.125rem;
+  border-color: var(--tm-elegant-soft-edge);
+}
+
+.tm-app.tm-theme-elegant
+  .tm-today-day-card-ring-hidden
+  .tm-elegant-today-context {
+  padding: 0.1rem 0.2rem 0.5rem;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-today-context-meta {
+  min-width: 0;
+  display: grid;
+  align-self: end;
+  justify-items: end;
+  gap: 0.24rem;
+  text-align: right;
+}
+
+.tm-app.tm-theme-elegant
+  .tm-today-day-card-ring-hidden
+  .tm-elegant-day-card-label {
+  margin-bottom: 0;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-today-inline-progress {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0 0.38rem;
+  color: #8f8b82;
+  font-family: var(--tm-font-body);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.065em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-today-inline-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.24rem;
+  white-space: nowrap;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-today-inline-count strong {
+  color: var(--tm-elegant-champagne-bright);
+  font-family: var(--tm-font-title);
+  font-size: 1.05rem;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-today-inline-count small {
+  color: var(--tm-elegant-champagne-dim);
+  font: inherit;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-today-inline-percent {
+  padding-left: 0.38rem;
+  border-left: 1px solid rgba(226, 193, 139, 0.16);
+  color: var(--tm-elegant-champagne-dim);
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .tm-app.tm-theme-elegant
+    .tm-today-day-card-ring-hidden
+    .tm-elegant-today-context {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 0.55rem;
+    padding-inline: 0.05rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-today-context-meta {
+    max-width: 10rem;
+    gap: 0.18rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-today-inline-progress {
+    gap: 0 0.28rem;
+    font-size: 0.62rem;
+    line-height: 1;
+    letter-spacing: 0.045em;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-today-inline-count {
+    gap: 0.18rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-today-inline-count strong {
+    font-size: 0.94rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-today-inline-percent {
+    padding-left: 0.28rem;
+  }
+}
+
+@media (max-width: 340px) {
+  .tm-app.tm-theme-elegant .tm-elegant-today-context-meta {
+    gap: 0.1rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-today-inline-progress {
+    display: grid;
+    justify-items: end;
+    row-gap: 0;
+    font-size: 0.6rem;
+    line-height: 1;
+    letter-spacing: 0.035em;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-today-inline-count strong {
+    font-size: 0.9rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-today-inline-percent {
+    padding-left: 0;
+    border-left: 0;
   }
 }
 
@@ -3912,4 +4161,446 @@ html.tm-font-scale-elegant {
 
 .tm-app.tm-theme-elegant .tm-legacy-reward-only {
   display: none;
+}
+
+/* Elegant interface preferences share one responsive Settings surface. */
+.tm-app.tm-theme-elegant .tm-elegant-settings-options {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-setting-option {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-scale-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-scale-option {
+  min-width: 0;
+  padding-inline: 0.45rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 640px) {
+  .tm-app.tm-theme-elegant .tm-elegant-settings-options {
+    grid-template-columns: minmax(0, 1.15fr) minmax(14rem, 0.85fr);
+    align-items: start;
+    gap: 1rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-elegant-scale-setting {
+    padding-left: 1rem;
+    border-left: 1px solid rgba(245, 158, 11, 0.12);
+  }
+}
+
+@media (max-width: 639px) {
+  .tm-app.tm-theme-elegant .tm-elegant-scale-setting {
+    padding-top: 0.75rem;
+    border-top: 1px solid rgba(245, 158, 11, 0.12);
+  }
+}
+
+@media (max-width: 340px) {
+  .tm-app.tm-theme-elegant .tm-elegant-scale-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Apple-inspired interaction and accessibility refinements for Elegant only. */
+.tm-app.tm-theme-elegant .tm-elegant-behavior-settings {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+}
+
+.tm-app.tm-theme-elegant .tm-elegant-sound-setting {
+  min-width: 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid rgba(226, 193, 139, 0.12);
+}
+
+.tm-app.tm-theme-elegant
+  :is(.tm-button, .tm-tab, .tm-queue-tab, .tm-editor-chip, .tm-summary-toggle, .tm-stat-label-button),
+.tm-task-editor-modal.tm-theme-elegant :is(.tm-button, .tm-editor-chip),
+.tm-service-dialog.tm-theme-elegant .tm-button,
+.tm-task-overflow-menu.tm-theme-elegant .tm-task-overflow-item {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tm-app.tm-theme-elegant
+  :is(.tm-button, .tm-tab, .tm-queue-tab, .tm-editor-chip, .tm-summary-toggle, .tm-stat-label-button):active:not(
+    :disabled
+  ),
+.tm-task-editor-modal.tm-theme-elegant :is(.tm-button, .tm-editor-chip):active:not(:disabled),
+.tm-service-dialog.tm-theme-elegant .tm-button:active:not(:disabled),
+.tm-task-overflow-menu.tm-theme-elegant .tm-task-overflow-item:active {
+  transform: translateY(1px) scale(0.97);
+  transition-duration: 80ms;
+}
+
+.tm-app.tm-theme-elegant .tm-panel-clickable:active {
+  transform: scale(0.995);
+  transition-duration: 80ms;
+}
+
+.tm-app.tm-theme-elegant .tm-reveal {
+  animation-duration: 260ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tm-app.tm-theme-elegant .tm-reveal-delay-1 {
+  animation-delay: 40ms;
+}
+
+.tm-app.tm-theme-elegant .tm-reveal-delay-2 {
+  animation-delay: 80ms;
+}
+
+.tm-app.tm-theme-elegant .tm-reveal-delay-3 {
+  animation-delay: 120ms;
+}
+
+.tm-app.tm-theme-elegant,
+.tm-task-editor-modal.tm-theme-elegant,
+.tm-service-dialog.tm-theme-elegant,
+.tm-task-overflow-menu.tm-theme-elegant {
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
+}
+
+.tm-app.tm-theme-elegant :is(.tm-title, h1, h2),
+.tm-task-editor-modal.tm-theme-elegant .tm-title,
+.tm-service-dialog.tm-theme-elegant :is(.tm-title, .tm-service-dialog-title) {
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.tm-app.tm-theme-elegant
+  :is(.tm-eyebrow, .tm-label, .tm-stat-label, .tm-history-date, .tm-skills-meta-label),
+.tm-task-editor-modal.tm-theme-elegant .tm-label {
+  line-height: 1.35;
+  letter-spacing: 0.08em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-app.tm-theme-elegant .tm-reveal {
+    animation: none !important;
+  }
+
+  .tm-app.tm-theme-elegant
+    :is(
+      .tm-button,
+      .tm-tab,
+      .tm-queue-tab,
+      .tm-editor-chip,
+      .tm-summary-toggle,
+      .tm-stat-label-button,
+      .tm-panel-clickable,
+      .tm-task-card-shell
+    ),
+  .tm-task-editor-modal.tm-theme-elegant :is(.tm-button, .tm-editor-chip),
+  .tm-service-dialog.tm-theme-elegant .tm-button,
+  .tm-task-overflow-menu.tm-theme-elegant .tm-task-overflow-item {
+    animation: none !important;
+    transform: none !important;
+    transition-property: color, background-color, border-color, opacity !important;
+    transition-duration: 120ms !important;
+    transition-delay: 0ms !important;
+    transition-timing-function: ease-out !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .tm-app.tm-theme-elegant .tm-nav {
+    background: #080908;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .tm-task-overflow-menu.tm-theme-elegant,
+  .tm-app.tm-theme-elegant :is(.tm-today-feedback-toast, .tm-project-busy-toast),
+  .tm-app.tm-theme-elegant .tm-analytics-page .tm-chart-value {
+    background: #11120f;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .tm-task-editor-overlay:has(.tm-task-editor-modal.tm-theme-elegant),
+  .tm-service-dialog-overlay:has(.tm-service-dialog.tm-theme-elegant) {
+    background: #030402;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .tm-app.tm-theme-elegant::before {
+    opacity: 0.08;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .tm-app.tm-theme-elegant,
+  .tm-task-editor-modal.tm-theme-elegant,
+  .tm-service-dialog.tm-theme-elegant,
+  .tm-task-overflow-menu.tm-theme-elegant {
+    --tm-elegant-muted: #bcb7ad;
+    --tm-elegant-line: rgba(236, 222, 198, 0.28);
+    --tm-elegant-line-strong: rgba(236, 214, 172, 0.5);
+    --tm-elegant-soft-edge: rgba(244, 218, 174, 0.26);
+  }
+
+  .tm-app.tm-theme-elegant .tm-nav,
+  .tm-task-overflow-menu.tm-theme-elegant {
+    background: #080908;
+  }
+
+  .tm-task-editor-modal.tm-theme-elegant,
+  .tm-service-dialog.tm-theme-elegant,
+  .tm-task-overflow-menu.tm-theme-elegant {
+    border-color: var(--tm-elegant-line-strong);
+  }
+}
+/* 120% mobile viewport guard */
+/* Keep the honest 120% type scale without letting rem-based layout widths
+   enlarge the mobile Today page beyond the viewport. */
+@media (max-width: 520px) {
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    :is(
+      .tm-today-shell,
+      .tm-today-quest-log,
+      .tm-today-quest-log > *,
+      .tm-today-summary-layout,
+      .tm-today-summary-layout > *,
+      .tm-today-toolbar,
+      .tm-today-action-row,
+      .tm-today-search
+    ) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-nav-shell {
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: 6px;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-nav-inner {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+    min-width: 0;
+    max-width: 100%;
+    scroll-snap-type: none;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-nav-inner
+    .tm-tab[data-nav-tab] {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    padding-inline: 2px;
+    line-height: 1.1;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-elegant-today-context {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+    gap: 0.45rem;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    :is(.tm-elegant-today-context-copy, .tm-elegant-today-context-meta) {
+    min-width: 0;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-elegant-today-context-meta {
+    max-width: min(48%, 9rem);
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-elegant-today-context
+    .tm-elegant-day-card-label {
+    min-width: 0;
+    max-width: 100%;
+    justify-content: flex-end;
+    gap: 0.35rem;
+    line-height: 1.25;
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-elegant-today-context
+    .tm-elegant-day-card-label::before {
+    flex: 0 0 0.65rem;
+    width: 0.65rem;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-reward-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-reward-card
+    :is(
+      .tm-today-summary-header,
+      .tm-today-reward-progress,
+      .tm-today-reward-subline,
+      .tm-today-reward-action
+    ),
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-reward-card
+    > .tm-today-reward-remaining {
+    grid-column: 1;
+    grid-row: auto;
+    min-width: 0;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-reward-subline {
+    overflow-wrap: anywhere;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-reward-action {
+    justify-self: stretch;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-queue-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-queue-tab {
+    width: 100%;
+    min-width: 0;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-action-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-action-row
+    > :first-child {
+    grid-column: 1;
+    grid-row: 2;
+    min-width: 0;
+    width: 100%;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-search {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    .tm-today-add-task {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  html.tm-font-scale-elegant[data-tm-elegant-scale='120']
+    .tm-app.tm-theme-elegant
+    :is(.tm-today-filter-button, .tm-today-add-task) {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+/* Keep the Today toolbar inside the viewport at every Elegant font scale. */
+@media (max-width: 640px) {
+  .tm-app.tm-theme-elegant .tm-today-action-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    gap: 0.45rem;
+  }
+
+  .tm-app.tm-theme-elegant .tm-today-action-row > :first-child {
+    grid-column: 1;
+    grid-row: 2;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .tm-app.tm-theme-elegant .tm-today-search {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .tm-app.tm-theme-elegant .tm-today-add-task {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .tm-app.tm-theme-elegant :is(.tm-today-filter-button, .tm-today-add-task) {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    justify-content: center;
+    white-space: normal;
+  }
 }

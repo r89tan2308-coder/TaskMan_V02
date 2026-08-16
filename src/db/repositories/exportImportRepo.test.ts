@@ -289,6 +289,10 @@ describe('exportImportRepo', () => {
   it.each([
     ['balance wheel', { balanceWheel: { segments: 'not-an-array' } }],
     ['skills stats', { skillsStats: { characteristics: [], skills: 'not-an-array' } }],
+    ['Elegant progress ring visibility', { elegantProgressRingEnabled: 'false' }],
+    ['Elegant sounds toggle', { elegantSoundsEnabled: 'false' }],
+    ['unsupported Elegant interface scale', { elegantInterfaceScale: 105 }],
+    ['string Elegant interface scale', { elegantInterfaceScale: '120' }],
     ['external background URL', { handwrittenBackground: 'https://example.com/private.png' }],
     ['injected background URL', { handwrittenBackground: 'data:image/png;base64,AA==") url(https://example.com)' }]
   ])('rejects malformed known appMeta value: %s', async (_label, appMeta) => {
@@ -302,7 +306,10 @@ describe('exportImportRepo', () => {
 
   it('preserves valid historical and unknown appMeta values', () => {
     const appMeta = {
-      interfaceTheme: 'classic',
+      interfaceTheme: 'elegant',
+      elegantProgressRingEnabled: false,
+      elegantSoundsEnabled: true,
+      elegantInterfaceScale: 120,
       skillsLayout: { showAdvanced: true },
       handwrittenBackground: 'data:image/png;base64,AA==',
       futureFeatureSetting: { enabled: true }
@@ -311,6 +318,22 @@ describe('exportImportRepo', () => {
     const validated = validateBackupImportPayload(makeBackupBundle({ appMeta }));
 
     expect(validated.data.appMeta).toEqual(appMeta);
+  });
+
+  it.each([90, 100, 110, 120])('accepts Elegant interface scale %i', (scale) => {
+    const validated = validateBackupImportPayload(
+      makeBackupBundle({ appMeta: { elegantInterfaceScale: scale } })
+    );
+
+    expect(validated.data.appMeta.elegantInterfaceScale).toBe(scale);
+  });
+
+  it.each([true, false])('accepts Elegant sounds enabled value %s', (enabled) => {
+    const validated = validateBackupImportPayload(
+      makeBackupBundle({ appMeta: { elegantSoundsEnabled: enabled } })
+    );
+
+    expect(validated.data.appMeta.elegantSoundsEnabled).toBe(enabled);
   });
 
   it('accepts the known balance wheel shape', () => {
@@ -387,6 +410,16 @@ describe('exportImportRepo', () => {
     ['invalid ledger date', { ledgerEvents: [makeLedgerEvent({ createdAt: 'not-a-date' })] }]
   ])('rejects %s before restore', async (_label, override) => {
     await expectInvalidImportToRejectBeforeRestore(makeBackupBundle(override));
+  });
+
+  it('accepts legacy task XP values without rewriting them', async () => {
+    await replaceAllFromImport(
+      makeBackupBundle({ tasks: [makeTask({ xpOverride: 100 })] }) as never
+    );
+
+    expect(mockDb.db.tasks.state.rows).toEqual([
+      expect.objectContaining({ id: 'task-1', xpOverride: 100 })
+    ]);
   });
 
   it('rejects task projectId references before restore when the project is missing', async () => {

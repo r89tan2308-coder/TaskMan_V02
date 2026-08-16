@@ -215,7 +215,10 @@ export const validateKnownAppMetaValue = (
   const path = `appMeta.${key}`;
   switch (key) {
     case 'interfaceTheme':
-      requireEnum(value, ['classic', 'vault', 'handwritten', 'hud'], path, fail);
+      requireEnum(value, ['classic', 'elegant', 'vault', 'handwritten', 'hud'], path, fail);
+      return;
+    case 'appOrientationMode':
+      requireEnum(value, ['auto', 'portrait', 'landscape'], path, fail);
       return;
     case 'handwrittenBackground':
       if (value === null) return;
@@ -229,6 +232,17 @@ export const validateKnownAppMetaValue = (
       return;
     case 'petEnabled':
       if (typeof value !== 'boolean') fail(`${path} must be a boolean.`);
+      return;
+    case 'elegantProgressRingEnabled':
+      if (typeof value !== 'boolean') fail(`${path} must be a boolean.`);
+      return;
+    case 'elegantSoundsEnabled':
+      if (typeof value !== 'boolean') fail(`${path} must be a boolean.`);
+      return;
+    case 'elegantInterfaceScale':
+      if (value !== 90 && value !== 100 && value !== 110 && value !== 120) {
+        fail(`${path} must be one of 90, 100, 110, or 120.`);
+      }
       return;
     case 'petMotionMode':
       requireEnum(value, ['full', 'reduced', 'static'], path, fail);

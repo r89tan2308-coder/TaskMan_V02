@@ -16,6 +16,7 @@ import {
 import { normalizeTaskSchedule, suggestTaskBucket } from '../entities/task/buckets';
 import { normalizeAllowedWeekdays } from '../entities/task/weekdays';
 import { scheduleAppBadgeRefresh } from './appBadgeService';
+import { normalizeTaskXp } from '../logic/xp';
 import { LoggedTaskEventResult, logTaskEventByTaskId } from './taskEventService';
 
 const generateId = (): string => {
@@ -95,7 +96,8 @@ export async function createTask(input: CreateTaskInput): Promise<string> {
   const schedule = normalizeTaskSchedule(input);
   const normalizedInput = {
     ...input,
-    ...schedule
+    ...schedule,
+    xpOverride: input.xpOverride === undefined ? undefined : normalizeTaskXp(input.xpOverride)
   };
   const existingTasks = await repoListTasks();
   const duplicate = existingTasks.find((task) => isDuplicateTask(task, normalizedInput, nowMs));

@@ -62,11 +62,13 @@ describe('project completion bonus', () => {
 
   it('applies maximum cap', () => {
     expect(
-      getProjectCompletionBonusXp([
-        { ...baseTask, id: 'a', xpOverride: 300 },
-        { ...baseTask, id: 'b', xpOverride: 250 },
-        { ...baseTask, id: 'c', xpOverride: 200 }
-      ])
+      getProjectCompletionBonusXp(
+        Array.from({ length: 500 }, (_value, index) => ({
+          ...baseTask,
+          id: `task-${index}`,
+          xpOverride: 10
+        }))
+      )
     ).toBe(50);
   });
 

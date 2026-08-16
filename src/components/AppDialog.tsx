@@ -65,6 +65,7 @@ const normalizeDialogInput = (input: AppDialogInput): Omit<DialogConfig, 'kind'>
 const getPortalThemeClassName = () => {
   if (typeof document === 'undefined') return '';
   const appRoot = document.querySelector('.tm-app');
+  if (appRoot?.classList.contains('tm-theme-instrument')) return 'tm-theme-instrument';
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
   if (appRoot?.classList.contains('tm-theme-elegant')) return 'tm-theme-elegant';
   if (appRoot?.classList.contains('tm-theme-handwritten')) return 'tm-theme-handwritten';

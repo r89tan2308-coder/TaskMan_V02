@@ -6,6 +6,7 @@ import {
   PlanImportSelection
 } from '../entities/plan/types';
 import type { Periodicity, Rarity, Task, TaskBucket } from '../entities/task/types';
+import { db } from '../db';
 import { buildTaskStatusById } from '../logic/taskStatus';
 import { xpForTask } from '../logic/xp';
 import { listEvents } from '../db/repositories/ledgerRepo';
@@ -124,8 +125,7 @@ export const parsePlanDateToDeadline = (dueDate: string | null) => {
   return date.toISOString();
 };
 
-const getTaskValue = (task: Task) =>
-  typeof task.xpOverride === 'number' ? task.xpOverride : xpForTask(task);
+const getTaskValue = (task: Task) => xpForTask(task);
 
 const buildProjectSignature = (title: string, description?: string | null) =>
   `${normalizeText(title)}|${normalizeText(description)}`;
@@ -332,8 +332,8 @@ export function validatePlanImportPayload(payload: unknown): PlanImportPayload {
     if (!isAllowedRarity(rarity)) {
       throw new Error(`createTasks[${index}] содержит неподдерживаемую rarity.`);
     }
-    if (!Number.isSafeInteger(value) || value <= 0) {
-      throw new Error(`createTasks[${index}].value должен быть положительным целым числом.`);
+    if (!Number.isSafeInteger(value) || value < 1 || value > 10) {
+      throw new Error(`createTasks[${index}].value должен быть целым числом от 1 до 10.`);
     }
 
     const dueDate: string | null = typeof dueDateRaw === 'string' ? dueDateRaw.trim() : null;
@@ -470,7 +470,7 @@ export function buildDefaultPlanImportSelection(preview: PlanImportPreview): Pla
 const applyValidatedPlanImportPayload = async (
   validated: PlanImportPayload,
   runtime?: PlanImportRuntimeContext
-): Promise<PlanImportResult> => {
+): Promise<PlanImportResult> => db.transaction('rw', [db.projects, db.tasks, db.ledgerEvents], async () => {
   const resolvedRuntime = runtime ?? (await buildPlanImportRuntimeContext());
   const existingProjectIds = new Set(resolvedRuntime.existingProjectIds);
   const projectIdByClientId = new Map<string, string>();
@@ -561,7 +561,7 @@ const applyValidatedPlanImportPayload = async (
     createdTasks,
     skippedTasks
   };
-};
+});
 
 export async function applyPlanImportSelection(
   preview: PlanImportPreview,

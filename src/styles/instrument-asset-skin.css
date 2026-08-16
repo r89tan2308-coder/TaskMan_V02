@@ -1,0 +1,591 @@
+/*
+ * Instrument / Field Console skin
+ * GPT-Image materials are deliberately separated from layout and behavior.
+ * Labels, progress, focus, and state remain live UI rather than baked pixels.
+ */
+
+@font-face {
+  font-family: 'Instrument Tiny5';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/instrument/fonts/instrument-tiny5-cyrillic.woff2') format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+@font-face {
+  font-family: 'Instrument Tiny5';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/instrument/fonts/instrument-tiny5-latin.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+    U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122,
+    U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* ~16px pixel grid (finer than Tiny5's 5px), Latin + Cyrillic. OFL 1.1 Pixellari. */
+@font-face {
+  font-family: 'Instrument Pixellari';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src:
+    url('../assets/instrument/fonts/instrument-pixellari.woff') format('woff'),
+    url('../assets/instrument/fonts/instrument-pixellari.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Instrument DSEG7';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/instrument/fonts/instrument-dseg7-classic-mini.woff2') format('woff2');
+  unicode-range: U+0020-003A;
+}
+
+.tm-app.tm-theme-instrument,
+.tm-service-dialog.tm-theme-instrument,
+.tm-task-editor-modal.tm-theme-instrument,
+.tm-task-overflow-menu.tm-theme-instrument {
+  --tm-inst-skin-chassis: url('../assets/instrument/skin/instrument-chassis-grain.webp');
+  --tm-inst-skin-screen: url('../assets/instrument/skin/instrument-crt-glass.webp');
+  --tm-inst-skin-button: url('../assets/instrument/skin/instrument-button-face.webp');
+  --tm-inst-skin-dial: url('../assets/instrument/skin/instrument-dial-bezel.webp');
+  --tm-inst-phosphor: #d7efae;
+  --tm-inst-phosphor-muted: #91a47b;
+  --tm-inst-hardware-edge: #6f684e;
+  --tm-inst-crt-red: #ff4438;
+  --tm-inst-crt-yellow: #ffd43b;
+  --tm-inst-crt-green: #7dff5b;
+  --tm-inst-crt-off: #08150c;
+  /* High-resolution terminal glyphs for letters; real segments remain for digits. */
+  --tm-inst-digital-font: 'Elegant Geist Mono', 'Cascadia Mono', Consolas, monospace;
+  --tm-inst-segment-font: 'Instrument DSEG7', 'Elegant Geist Mono', 'Cascadia Mono', Consolas, monospace;
+}
+
+/* A continuous, worn enclosure instead of a flat dashboard surface. */
+.tm-app.tm-theme-instrument::before {
+  background:
+    linear-gradient(118deg, transparent 0 42%, rgba(255,237,196,.028) 49%, transparent 56%),
+    repeating-linear-gradient(90deg, transparent 0 5px, rgba(255,255,255,.006) 5px 6px),
+    var(--tm-inst-skin-chassis) center top / 36rem 36rem repeat;
+}
+
+.tm-app.tm-theme-instrument .tm-nav-inner,
+.tm-app.tm-theme-instrument .tm-frame,
+.tm-app.tm-theme-instrument.tm-app-today .tm-frame {
+  border-color: rgba(147,136,101,.52);
+  background:
+    linear-gradient(145deg, rgba(255,244,211,.11), transparent 18%, rgba(0,0,0,.17) 72%),
+    var(--tm-inst-skin-chassis) center / 36rem 36rem repeat,
+    #272820;
+  box-shadow:
+    inset 0 1px 0 rgba(255,244,211,.19),
+    inset 0 -2px 0 rgba(0,0,0,.88),
+    inset 0 0 0 1px rgba(26,25,19,.7),
+    0 1.55rem 4rem rgba(0,0,0,.48);
+}
+
+.tm-app.tm-theme-instrument.tm-app-today .tm-today-quest-log::after {
+  content: '';
+  position: absolute;
+  inset: .28rem;
+  z-index: 4;
+  border: 1px solid rgba(197,180,127,.22);
+  border-radius: calc(var(--tm-inst-radius-xl) - .22rem);
+  pointer-events: none;
+  background:
+    radial-gradient(circle at .58rem .58rem, #d0ae67 0 .08rem, #3b3428 .09rem .17rem, #111 .18rem .22rem, transparent .23rem),
+    radial-gradient(circle at calc(100% - .58rem) .58rem, #d0ae67 0 .08rem, #3b3428 .09rem .17rem, #111 .18rem .22rem, transparent .23rem),
+    radial-gradient(circle at .58rem calc(100% - .58rem), #d0ae67 0 .08rem, #3b3428 .09rem .17rem, #111 .18rem .22rem, transparent .23rem),
+    radial-gradient(circle at calc(100% - .58rem) calc(100% - .58rem), #d0ae67 0 .08rem, #3b3428 .09rem .17rem, #111 .18rem .22rem, transparent .23rem);
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.5), inset 0 0 1.4rem rgba(0,0,0,.24);
+}
+
+/* Recessed phosphor modules use a real generated CRT glass surface. */
+.tm-app.tm-theme-instrument :is(
+  .tm-today-day-card,
+  .tm-today-reward-card,
+  .tm-today-state-panel,
+  .tm-today-queue-panel,
+  .tm-today-next-panel,
+  .tm-card.tm-task-card-shell
+) {
+  border-color: rgba(127,148,93,.31);
+  background:
+    linear-gradient(180deg, rgba(220,241,180,.035), rgba(0,0,0,.18)),
+    var(--tm-inst-skin-screen) center / 24rem 24rem repeat,
+    #07100b;
+  box-shadow:
+    inset 0 .18rem .7rem rgba(0,0,0,.78),
+    inset 0 0 0 1px rgba(170,194,129,.08),
+    0 .1rem 0 rgba(255,245,214,.08),
+    0 .55rem 1.3rem rgba(0,0,0,.28);
+}
+
+.tm-app.tm-theme-instrument :is(
+  .tm-today-day-card,
+  .tm-today-reward-card,
+  .tm-today-state-panel,
+  .tm-today-queue-panel,
+  .tm-today-next-panel,
+  .tm-card.tm-task-card-shell
+)::before {
+  content: '';
+  position: absolute;
+  inset: .22rem;
+  z-index: 0;
+  border: 1px solid rgba(183,201,145,.07);
+  border-radius: calc(var(--tm-inst-radius-lg) - .25rem);
+  pointer-events: none;
+  box-shadow: inset 0 0 1.15rem rgba(0,0,0,.38);
+}
+
+.tm-app.tm-theme-instrument :is(
+  .tm-today-day-card,
+  .tm-today-reward-card,
+  .tm-today-state-panel,
+  .tm-today-queue-panel,
+  .tm-today-next-panel,
+  .tm-card.tm-task-card-shell
+) > * {
+  position: relative;
+  z-index: 1;
+}
+
+/*
+ * The day module is a dedicated tri-colour CRT: the hardware may stay neutral,
+ * while every illuminated mark is red, yellow, or green.
+ */
+.tm-app.tm-theme-instrument .tm-today-day-card {
+  position: relative;
+  isolation: isolate;
+  border-color: rgba(125,255,91,.28);
+  border-radius: .42rem;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      rgba(125,255,91,.018) 0 1px,
+      rgba(0,0,0,.2) 1px 3px
+    ),
+    radial-gradient(circle at 50% 46%, rgba(59,151,54,.11), transparent 58%),
+    linear-gradient(180deg, rgba(3,22,7,.82), rgba(1,7,3,.94)),
+    var(--tm-inst-skin-screen) center / cover no-repeat,
+    #020603;
+  background-blend-mode: normal, screen, color, luminosity, normal;
+  color: var(--tm-inst-crt-green);
+  font-family: var(--tm-inst-digital-font);
+  font-synthesis: none;
+  box-shadow:
+    inset 0 .34rem 1.15rem rgba(0,0,0,.9),
+    inset 0 0 0 1px rgba(125,255,91,.075),
+    inset 0 0 2.8rem rgba(39,116,39,.09),
+    0 .1rem 0 rgba(255,245,214,.07),
+    0 .55rem 1.3rem rgba(0,0,0,.34);
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-card::before {
+  border-color: rgba(125,255,91,.1);
+  border-radius: .25rem;
+  box-shadow:
+    inset 0 0 0 1px rgba(0,0,0,.72),
+    inset 0 0 1.35rem rgba(0,0,0,.44);
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-card .tm-elegant-today-context {
+  border-bottom-color: rgba(125,255,91,.13);
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-card :is(
+  .tm-elegant-today-context-date,
+  .tm-elegant-today-context h1,
+  .tm-elegant-day-card-label,
+  .tm-today-day-progress-caption,
+  .tm-today-day-progress-percent
+) {
+  color: var(--tm-inst-crt-green);
+  font-family: var(--tm-inst-digital-font);
+  font-synthesis: none;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+  /* Keep hard pixel edges on the finer grid */
+  -webkit-font-smoothing: none;
+  -moz-osx-font-smoothing: unset;
+  text-rendering: geometricPrecision;
+  text-shadow:
+    0 0 1px rgba(210, 255, 170, .85),
+    0 0 .18rem rgba(125, 255, 91, .65),
+    0 0 .5rem rgba(125, 255, 91, .32);
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-card .tm-elegant-today-context h1 {
+  font-size: clamp(1.75rem, 3.4vw, 2.4rem);
+  letter-spacing: .08em;
+  line-height: 1;
+  font-weight: 400;
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-card :is(
+  .tm-elegant-today-context-date,
+  .tm-elegant-day-card-label,
+  .tm-today-day-progress-caption
+) {
+  letter-spacing: .1em;
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-card .tm-elegant-day-card-label::before {
+  border-radius: 1px;
+  background: var(--tm-inst-crt-green);
+  box-shadow: 0 0 .48rem rgba(125,255,91,.55);
+}
+
+.tm-app.tm-theme-instrument .tm-task-card-shell :is(
+  .tm-task-title,
+  .tm-task-title-muted,
+  .tm-task-details-title
+),
+.tm-app.tm-theme-instrument .tm-today-reward-title {
+  color: var(--tm-inst-phosphor);
+  text-shadow: 0 0 .45rem rgba(167,218,111,.12), 0 1px 0 #000;
+}
+
+.tm-app.tm-theme-instrument .tm-task-card-shell :is(.tm-task-details-text,.tm-screen-muted),
+.tm-app.tm-theme-instrument .tm-today-reward-subline,
+.tm-app.tm-theme-instrument .tm-today-reward-remaining {
+  color: var(--tm-inst-phosphor-muted);
+}
+
+/* The live progress arc stays DOM/CSS; GPT-Image supplies only the heavy bezel. */
+.tm-app.tm-theme-instrument .tm-today-day-progress-ring {
+  border-color: transparent;
+  background:
+    var(--tm-inst-skin-dial) center / contain no-repeat,
+    radial-gradient(circle, #111811 0 45%, #1a1e19 46% 58%, #292a22 70%, #111 100%);
+  box-shadow:
+    inset 0 .12rem .12rem rgba(255,255,255,.08),
+    inset 0 -.18rem .3rem rgba(0,0,0,.8),
+    0 0 0 .16rem #0a0b08,
+    0 1.25rem 2.2rem rgba(0,0,0,.52);
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-progress-ring::before {
+  background:
+    repeating-conic-gradient(
+      from 0deg,
+      transparent 0deg 4.8deg,
+      rgba(1,5,2,.94) 4.8deg 5.7deg
+    ),
+    conic-gradient(
+      from 0deg,
+      transparent 0 var(--tm-day-progress-percent),
+      rgba(4,13,7,.94) var(--tm-day-progress-percent) 100%
+    ),
+    conic-gradient(
+      from 0deg,
+      var(--tm-inst-crt-red) 0 33.333%,
+      var(--tm-inst-crt-yellow) 33.333% 66.666%,
+      var(--tm-inst-crt-green) 66.666% 100%
+    );
+  filter: saturate(1.08);
+}
+
+.tm-app.tm-theme-instrument
+  .tm-today-day-progress-ring:not(.tm-today-day-progress-ring-active)::before {
+  background:
+    repeating-conic-gradient(
+      from 0deg,
+      transparent 0deg 4.8deg,
+      rgba(1,5,2,.94) 4.8deg 5.7deg
+    ),
+    conic-gradient(from 0deg, var(--tm-inst-crt-off), #020603);
+  filter: none;
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-progress-live-arc {
+  display: none !important;
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-progress-ring::after {
+  border-color: rgba(125,255,91,.13);
+  background:
+    repeating-linear-gradient(
+      180deg,
+      rgba(125,255,91,.014) 0 1px,
+      rgba(0,0,0,.2) 1px 3px
+    ),
+    radial-gradient(circle at 50% 42%, rgba(125,255,91,.075), transparent 56%),
+    linear-gradient(rgba(2,18,6,.84), rgba(1,7,3,.94)),
+    var(--tm-inst-skin-screen) center / cover no-repeat,
+    #020603;
+  background-blend-mode: normal, screen, color, luminosity, normal;
+  box-shadow:
+    inset 0 .3rem 1rem rgba(0,0,0,.82),
+    inset 0 0 1.3rem rgba(73,112,55,.12),
+    0 1px 0 rgba(223,240,191,.06);
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-progress-caption {
+  color: var(--tm-inst-crt-green);
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-progress-value {
+  color: var(--tm-inst-crt-green);
+  font-family: var(--tm-inst-segment-font);
+  font-synthesis: none;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 .58rem rgba(125,255,91,.32);
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-progress-value strong {
+  font-weight: 400;
+  letter-spacing: .035em;
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-progress-value span {
+  color: var(--tm-inst-crt-green);
+  font-weight: 400;
+  letter-spacing: .025em;
+}
+
+.tm-app.tm-theme-instrument .tm-today-day-progress-percent {
+  border-color: rgba(125,255,91,.25);
+  border-radius: .16rem;
+  background: rgba(25,87,26,.16);
+  color: var(--tm-inst-crt-green);
+  font: 400 .68rem/1 var(--tm-inst-digital-font);
+  letter-spacing: .075em;
+  text-shadow: 0 0 .42rem rgba(125,255,91,.3);
+  box-shadow: inset 0 0 .55rem rgba(0,0,0,.56);
+}
+
+/* Hardware wells around the right-side controls. */
+.tm-app.tm-theme-instrument :is(.tm-queue-tabs,.tm-today-toolbar) {
+  border-color: rgba(130,122,91,.48);
+  background:
+    linear-gradient(180deg, rgba(255,244,211,.08), rgba(0,0,0,.2)),
+    var(--tm-inst-skin-chassis) center / 32rem 32rem repeat,
+    #22231d;
+  box-shadow:
+    inset 0 .22rem .7rem rgba(0,0,0,.72),
+    inset 0 0 0 1px rgba(237,215,152,.06),
+    0 1px 0 rgba(255,246,218,.09);
+}
+
+/* One generated face is reused for every control; state and labels stay live. */
+.tm-app.tm-theme-instrument :is(.tm-button,.tm-tab,.tm-queue-tab),
+.tm-service-dialog.tm-theme-instrument .tm-button,
+.tm-task-editor-modal.tm-theme-instrument :is(.tm-button,.tm-editor-chip),
+.tm-task-overflow-menu.tm-theme-instrument .tm-task-overflow-item {
+  border-color: transparent;
+  border-radius: .62rem;
+  background-color: transparent;
+  background-image: var(--tm-inst-skin-button);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  color: #e7e0c8;
+  font-family: var(--tm-inst-mono);
+  font-weight: 700;
+  letter-spacing: .025em;
+  text-shadow: 0 1px 0 rgba(255,247,218,.18), 0 -1px 1px rgba(0,0,0,.9);
+  box-shadow: none;
+  filter: drop-shadow(0 .15rem .12rem rgba(0,0,0,.52));
+}
+
+@media (hover: hover) {
+  .tm-app.tm-theme-instrument :is(.tm-button,.tm-tab,.tm-queue-tab):hover:not(:disabled),
+  .tm-service-dialog.tm-theme-instrument .tm-button:hover:not(:disabled),
+  .tm-task-editor-modal.tm-theme-instrument :is(.tm-button,.tm-editor-chip):hover:not(:disabled),
+  .tm-task-overflow-menu.tm-theme-instrument .tm-task-overflow-item:hover:not(:disabled) {
+    filter: brightness(1.12) saturate(1.05) drop-shadow(0 .22rem .18rem rgba(0,0,0,.58));
+    box-shadow: none;
+  }
+}
+
+.tm-app.tm-theme-instrument :is(.tm-button,.tm-tab,.tm-queue-tab):active:not(:disabled),
+.tm-service-dialog.tm-theme-instrument .tm-button:active:not(:disabled),
+.tm-task-editor-modal.tm-theme-instrument :is(.tm-button,.tm-editor-chip):active:not(:disabled),
+.tm-task-overflow-menu.tm-theme-instrument .tm-task-overflow-item:active:not(:disabled) {
+  filter: brightness(.8) saturate(.86) drop-shadow(0 .05rem .04rem rgba(0,0,0,.4));
+  box-shadow: none;
+  transform: translate3d(0,2px,0) scale(.982);
+}
+
+.tm-app.tm-theme-instrument :is(.tm-tab-active,.tm-queue-tab-active,.tm-button[aria-pressed='true']),
+.tm-task-editor-modal.tm-theme-instrument :is(.tm-editor-chip-active,.tm-editor-chip-filled) {
+  border-color: transparent;
+  background-image:
+    linear-gradient(rgba(207,148,55,.28), rgba(83,50,20,.26)),
+    var(--tm-inst-skin-button);
+  background-size: 100% 100%, 100% 100%;
+  background-blend-mode: soft-light, normal;
+  color: #ffd58a;
+  box-shadow: inset 0 0 .8rem rgba(239,163,65,.12);
+}
+
+.tm-app.tm-theme-instrument :is(.tm-button-primary,.tm-button-gold),
+.tm-service-dialog.tm-theme-instrument .tm-button-primary,
+.tm-task-editor-modal.tm-theme-instrument .tm-button-primary {
+  border-color: transparent;
+  background-image:
+    linear-gradient(rgba(235,155,60,.5), rgba(110,56,19,.42)),
+    var(--tm-inst-skin-button);
+  background-size: 100% 100%, 100% 100%;
+  background-blend-mode: color, normal;
+  color: #fff0cf;
+  text-shadow: 0 1px 0 rgba(255,223,175,.2), 0 -1px 1px #321b0c;
+  box-shadow: none;
+}
+
+.tm-app.tm-theme-instrument .tm-button.tm-task-action-complete {
+  background-image: var(--tm-inst-skin-button);
+  background-size: 100% 100%;
+  background-blend-mode: normal;
+  color: #efffe8;
+  box-shadow: none;
+}
+
+.tm-app.tm-theme-instrument .tm-button-danger,
+.tm-service-dialog.tm-theme-instrument .tm-button-danger,
+.tm-task-editor-modal.tm-theme-instrument .tm-button-danger,
+.tm-task-overflow-menu.tm-theme-instrument .tm-task-overflow-item-danger {
+  background-image:
+    linear-gradient(rgba(173,68,55,.54), rgba(75,23,20,.4)),
+    var(--tm-inst-skin-button);
+  background-size: 100% 100%, 100% 100%;
+  background-blend-mode: color, normal;
+  color: #ffe8dc;
+  box-shadow: none;
+}
+
+.tm-app.tm-theme-instrument :is(.tm-button,.tm-tab,.tm-queue-tab):disabled,
+.tm-service-dialog.tm-theme-instrument .tm-button:disabled,
+.tm-task-editor-modal.tm-theme-instrument :is(.tm-button,.tm-editor-chip):disabled,
+.tm-task-overflow-menu.tm-theme-instrument .tm-task-overflow-item:disabled {
+  opacity: .46;
+  filter: grayscale(.72) brightness(.68);
+  box-shadow: none;
+}
+
+/* Dialogs belong to the same physical machine even though they render in portals. */
+.tm-service-dialog.tm-theme-instrument,
+.tm-task-editor-modal.tm-theme-instrument,
+.tm-task-overflow-menu.tm-theme-instrument {
+  border-color: rgba(147,136,101,.54);
+  background:
+    linear-gradient(145deg, rgba(255,244,211,.1), rgba(0,0,0,.18)),
+    var(--tm-inst-skin-chassis) center / 30rem 30rem repeat,
+    #26271f;
+  box-shadow:
+    inset 0 1px 0 rgba(255,244,211,.18),
+    inset 0 -2px 0 rgba(0,0,0,.85),
+    0 1.4rem 3.2rem rgba(0,0,0,.64);
+}
+
+@media (min-width: 1100px) {
+  .tm-app.tm-theme-instrument .tm-today-summary-layout {
+    padding-right: .18rem;
+  }
+
+  .tm-app.tm-theme-instrument .tm-today-work-column {
+    position: relative;
+    padding-left: .28rem;
+  }
+
+  .tm-app.tm-theme-instrument .tm-today-work-column::before {
+    content: '';
+    position: absolute;
+    top: .2rem;
+    bottom: .2rem;
+    left: -.43rem;
+    width: .14rem;
+    border-radius: 999px;
+    pointer-events: none;
+    background: linear-gradient(90deg, #0b0b08, #7b7356 46%, #26241b 54%, #070705);
+    box-shadow: -.12rem 0 .25rem rgba(0,0,0,.5), .1rem 0 0 rgba(255,239,194,.08);
+  }
+}
+
+@media (forced-colors: active) {
+  .tm-app.tm-theme-instrument::before,
+  .tm-app.tm-theme-instrument.tm-app-today .tm-today-quest-log::after,
+  .tm-app.tm-theme-instrument .tm-today-work-column::before,
+  .tm-app.tm-theme-instrument :is(
+    .tm-today-day-card,
+    .tm-today-reward-card,
+    .tm-today-state-panel,
+    .tm-today-queue-panel,
+    .tm-today-next-panel,
+    .tm-card.tm-task-card-shell
+  )::before {
+    display: none;
+  }
+
+  .tm-app.tm-theme-instrument :is(.tm-button,.tm-tab,.tm-queue-tab),
+  .tm-service-dialog.tm-theme-instrument .tm-button,
+  .tm-task-editor-modal.tm-theme-instrument :is(.tm-button,.tm-editor-chip),
+  .tm-task-overflow-menu.tm-theme-instrument .tm-task-overflow-item {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+    forced-color-adjust: auto;
+    filter: none;
+  }
+
+  .tm-app.tm-theme-instrument :is(
+    .tm-nav-inner,
+    .tm-frame,
+    .tm-today-day-card,
+    .tm-today-reward-card,
+    .tm-today-state-panel,
+    .tm-today-queue-panel,
+    .tm-today-next-panel,
+    .tm-card.tm-task-card-shell,
+    .tm-queue-tabs,
+    .tm-today-toolbar,
+    .tm-today-day-progress-ring
+  ) {
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .tm-app.tm-theme-instrument .tm-today-day-progress-ring::after {
+    border-color: CanvasText;
+    background: Canvas;
+    box-shadow: none;
+  }
+
+  .tm-app.tm-theme-instrument .tm-today-day-card,
+  .tm-app.tm-theme-instrument .tm-today-day-progress-ring {
+    border-color: CanvasText;
+    box-shadow: none;
+    forced-color-adjust: auto;
+  }
+
+  .tm-app.tm-theme-instrument .tm-today-day-progress-ring::before {
+    background: none;
+    filter: none;
+  }
+
+  .tm-app.tm-theme-instrument .tm-today-day-card :is(
+    .tm-elegant-today-context-date,
+    .tm-elegant-today-context h1,
+    .tm-elegant-day-card-label,
+    .tm-today-day-progress-caption,
+    .tm-today-day-progress-value,
+    .tm-today-day-progress-value span,
+    .tm-today-day-progress-percent
+  ) {
+    color: CanvasText;
+    text-shadow: none;
+  }
+
+  .tm-app.tm-theme-instrument .tm-today-day-progress-percent {
+    border-color: CanvasText;
+    background: Canvas;
+    box-shadow: none;
+  }
+}

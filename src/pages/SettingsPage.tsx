@@ -36,9 +36,18 @@ import {
   type ReminderSettings
 } from '../services/reminderService';
 import type { PetMotionMode } from '../features/pet/petPreferences';
+import {
+  ELEGANT_INTERFACE_SCALES,
+  type ElegantInterfaceScale
+} from '../features/elegant/elegantPreferences';
+import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
+import {
+  APP_ORIENTATION_MODES,
+  type AppOrientationMode
+} from '../features/orientation/orientationPreferences';
 import { requestPwaUpdate } from '../pwa';
 
-type InterfaceTheme = 'classic' | 'elegant' | 'vault' | 'handwritten' | 'hud';
+type InterfaceTheme = 'classic' | 'elegant' | 'vault' | 'handwritten' | 'hud' | 'instrument';
 
 const SETTINGS_COPY = {
   ru: {
@@ -50,14 +59,35 @@ const SETTINGS_COPY = {
     interface: 'Интерфейс',
     language: 'Язык',
     style: 'Стиль',
+    orientation: 'Ориентация интерфейса',
+    orientationHint:
+      'Приложение попробует зафиксировать экран. Если браузер не разрешит, появится подсказка повернуть телефон.',
+    orientationModes: {
+      auto: 'Автоповорот',
+      portrait: 'Вертикально',
+      landscape: 'Горизонтально'
+    },
     themeLabels: {
       classic: 'Classic',
       elegant: 'Elegant',
       vault: 'Retro',
       handwritten: 'Рукописный',
-      hud: 'HUD'
+      hud: 'HUD',
+      instrument: 'Instrumental'
     },
     handwrittenHint: 'Фон виден с прозрачностью 20%.',
+    showElegantProgressRing: 'Показывать кольцо прогресса дня',
+    elegantProgressRingHint:
+      'Если выключить, выполненные задачи и процент дня останутся в заголовке.',
+    elegantScale: 'Масштаб интерфейса',
+    elegantScaleHint:
+      'Размер основного текста, кнопок и элементов темы Elegant. По умолчанию — 120%.',
+    elegantScaleOption: (scale: number) =>
+      `Масштаб ${scale}%${scale === 120 ? ', по умолчанию' : ''}`,
+    elegantSounds: 'Звуки интерфейса',
+    elegantSoundsHint:
+      'Тихие сигналы при сохранении, выполнении, отмене и удалении задач.',
+    testElegantSound: 'Проверить звук',
     removeBackground: 'Удалить фон',
     failedReadBackground: 'Не удалось прочитать изображение фона.',
     vexaCompanion: 'Vexa-компаньон',
@@ -182,14 +212,35 @@ const SETTINGS_COPY = {
     interface: 'Interface',
     language: 'Language',
     style: 'Style',
+    orientation: 'Interface orientation',
+    orientationHint:
+      'The app will try to lock the screen. If the browser blocks it, a prompt will ask you to rotate the phone.',
+    orientationModes: {
+      auto: 'Auto-rotate',
+      portrait: 'Portrait',
+      landscape: 'Landscape'
+    },
     themeLabels: {
       classic: 'Classic',
       elegant: 'Elegant',
       vault: 'Retro',
       handwritten: 'Handwritten',
-      hud: 'HUD'
+      hud: 'HUD',
+      instrument: 'Instrumental'
     },
     handwrittenHint: 'The background is shown at 20% opacity.',
+    showElegantProgressRing: 'Show the day progress ring',
+    elegantProgressRingHint:
+      'If turned off, completed tasks and the day percentage will remain in the header.',
+    elegantScale: 'Interface scale',
+    elegantScaleHint:
+      'Size of the primary text, buttons, and elements in the Elegant theme. Default: 120%.',
+    elegantScaleOption: (scale: number) =>
+      `Scale ${scale}%${scale === 120 ? ', default' : ''}`,
+    elegantSounds: 'Interface sounds',
+    elegantSoundsHint:
+      'Subtle cues for saving, completing, undoing, and removing tasks.',
+    testElegantSound: 'Test sound',
     removeBackground: 'Remove background',
     failedReadBackground: 'Failed to read background image.',
     vexaCompanion: 'Vexa companion',
@@ -351,6 +402,14 @@ export function SettingsPage({
   onNavigate,
   interfaceTheme,
   onInterfaceChange,
+  appOrientationMode,
+  onAppOrientationModeChange,
+  elegantProgressRingEnabled,
+  onElegantProgressRingEnabledChange,
+  elegantInterfaceScale,
+  onElegantInterfaceScaleChange,
+  elegantSoundsEnabled,
+  onElegantSoundsEnabledChange,
   handwrittenBackground,
   onHandwrittenBackgroundChange,
   petEnabled,
@@ -363,6 +422,14 @@ export function SettingsPage({
   onNavigate: (target: 'ledger' | 'log' | 'manual' | 'tetris') => void;
   interfaceTheme: InterfaceTheme;
   onInterfaceChange: (theme: InterfaceTheme) => Promise<void>;
+  appOrientationMode: AppOrientationMode;
+  onAppOrientationModeChange: (mode: AppOrientationMode) => Promise<void>;
+  elegantProgressRingEnabled: boolean;
+  onElegantProgressRingEnabledChange: (enabled: boolean) => Promise<void>;
+  elegantInterfaceScale: ElegantInterfaceScale;
+  onElegantInterfaceScaleChange: (scale: ElegantInterfaceScale) => Promise<void>;
+  elegantSoundsEnabled: boolean;
+  onElegantSoundsEnabledChange: (enabled: boolean) => Promise<void>;
   handwrittenBackground: string | null;
   onHandwrittenBackgroundChange: (value: string | null) => Promise<void>;
   petEnabled: boolean;
@@ -421,6 +488,8 @@ export function SettingsPage({
       ? copy.themeLabels.handwritten
       : interfaceTheme === 'hud'
       ? copy.themeLabels.hud
+      : interfaceTheme === 'instrument'
+      ? copy.themeLabels.instrument
       : copy.themeLabels.classic;
   const updateStatusLabel =
     updateStatus === 'checking'
@@ -993,7 +1062,132 @@ export function SettingsPage({
                   >
                     {copy.themeLabels.hud}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleThemeChange('instrument')}
+                    className={`tm-button tm-segmented-item ${
+                      interfaceTheme === 'instrument' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
+                    }`}
+                    aria-pressed={interfaceTheme === 'instrument'}
+                  >
+                    {copy.themeLabels.instrument}
+                  </button>
                 </div>
+                <div className="border-t border-amber-400/10 pt-3 space-y-2">
+                  <p id="tm-orientation-label" className="text-xs text-amber-200/70">
+                    {copy.orientation}
+                  </p>
+                  <div
+                    className="tm-segmented-control"
+                    role="group"
+                    aria-labelledby="tm-orientation-label"
+                    aria-describedby="tm-orientation-hint"
+                  >
+                    {APP_ORIENTATION_MODES.map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => void onAppOrientationModeChange(mode)}
+                        className={`tm-button tm-segmented-item ${
+                          appOrientationMode === mode
+                            ? 'tm-button-gold is-selected'
+                            : 'tm-button-ghost'
+                        }`}
+                        aria-pressed={appOrientationMode === mode}
+                      >
+                        {copy.orientationModes[mode]}
+                      </button>
+                    ))}
+                  </div>
+                  <p
+                    id="tm-orientation-hint"
+                    className="text-xs leading-relaxed text-amber-200/60"
+                  >
+                    {copy.orientationHint}
+                  </p>
+                </div>
+                {interfaceTheme === 'elegant' ? (
+                  <div className="tm-elegant-settings-options rounded-lg border border-amber-400/15 bg-black/10 p-3">
+                    <div className="tm-elegant-behavior-settings">
+                      <div className="tm-elegant-setting-option">
+                        <label className="flex flex-wrap items-center gap-2 text-sm tm-label">
+                          <input
+                            type="checkbox"
+                            checked={elegantProgressRingEnabled}
+                            onChange={(event) =>
+                              void onElegantProgressRingEnabledChange(event.target.checked)
+                            }
+                            className="h-4 w-4 accent-amber-500"
+                          />
+                          {copy.showElegantProgressRing}
+                        </label>
+                        <p className="text-xs leading-relaxed text-amber-200/60">
+                          {copy.elegantProgressRingHint}
+                        </p>
+                      </div>
+                      <div className="tm-elegant-setting-option tm-elegant-sound-setting">
+                        <label className="flex flex-wrap items-center gap-2 text-sm tm-label">
+                          <input
+                            type="checkbox"
+                            checked={elegantSoundsEnabled}
+                            onChange={(event) =>
+                              void onElegantSoundsEnabledChange(event.target.checked)
+                            }
+                            className="h-4 w-4 accent-amber-500"
+                          />
+                          {copy.elegantSounds}
+                        </label>
+                        <p className="text-xs leading-relaxed text-amber-200/60">
+                          {copy.elegantSoundsHint}
+                        </p>
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => emitElegantSound({ type: 'preview' })}
+                            disabled={!elegantSoundsEnabled}
+                            className="tm-button tm-button-ghost tm-button-sm"
+                          >
+                            {copy.testElegantSound}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="tm-elegant-setting-option tm-elegant-scale-setting">
+                      <p id="tm-elegant-scale-label" className="text-sm tm-label">
+                        {copy.elegantScale}
+                      </p>
+                      <p
+                        id="tm-elegant-scale-hint"
+                        className="text-xs leading-relaxed text-amber-200/60"
+                      >
+                        {copy.elegantScaleHint}
+                      </p>
+                      <div
+                        className="tm-elegant-scale-options"
+                        role="group"
+                        aria-labelledby="tm-elegant-scale-label"
+                        aria-describedby="tm-elegant-scale-hint"
+                      >
+                        {ELEGANT_INTERFACE_SCALES.map((scale) => (
+                          <button
+                            key={scale}
+                            type="button"
+                            onClick={() => void onElegantInterfaceScaleChange(scale)}
+                            className={`tm-button tm-button-sm tm-elegant-scale-option ${
+                              elegantInterfaceScale === scale
+                                ? 'tm-button-gold is-selected'
+                                : 'tm-button-ghost'
+                            }`}
+                            aria-pressed={elegantInterfaceScale === scale}
+                            aria-label={copy.elegantScaleOption(scale)}
+                          >
+                            {scale}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
                 {interfaceTheme === 'handwritten' ? (
                   <div className="pt-2 space-y-2">
                     <p className="text-xs text-amber-200/70">

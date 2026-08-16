@@ -141,14 +141,12 @@ const buildAxis = (maxValue: number, desiredTicks: number) => {
 const getLocalDateKey = (date: Date) =>
   `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 const getMonthKey = (date: Date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
-const getTaskValue = (task: Task) =>
-  typeof task.xpOverride === 'number' ? task.xpOverride : xpForTask(task);
+const getTaskValue = (task: Task) => xpForTask(task);
 
-const buildDailySeriesRange = (
+export const buildDailySeriesRange = (
   startDate: Date,
   endDate: Date,
   events: LedgerEvent[],
-  tasksById: Map<string, Task>,
   metric: AnalyticsMetric
 ): SeriesPoint[] => {
   const start = startOfDay(startDate);
@@ -202,9 +200,7 @@ const buildDailySeriesRange = (
     if (taskMap) {
       for (const event of taskMap.values()) {
         if (event.deltaXp <= 0) continue;
-        const task = event.taskId ? tasksById.get(event.taskId) : undefined;
-        if (!task) continue;
-        total += getTaskValue(task);
+        total += event.deltaXp;
       }
     }
     point.value = total;
@@ -216,24 +212,22 @@ const buildDailySeriesRange = (
 const buildDailySeries = (
   days: number,
   events: LedgerEvent[],
-  tasksById: Map<string, Task>,
   metric: AnalyticsMetric
 ) => {
   const end = startOfDay(new Date());
   const start = addDays(end, -(days - 1));
-  return buildDailySeriesRange(start, end, events, tasksById, metric);
+  return buildDailySeriesRange(start, end, events, metric);
 };
 
 const buildMonthlySeries = (
   months: number,
   events: LedgerEvent[],
-  tasksById: Map<string, Task>,
   metric: AnalyticsMetric
 ): SeriesPoint[] => {
   const currentMonth = startOfMonth(new Date());
   const startMonth = addMonths(currentMonth, -(months - 1));
   const endMonth = addDays(addMonths(currentMonth, 1), -1);
-  const dailySeries = buildDailySeriesRange(startMonth, endMonth, events, tasksById, metric);
+  const dailySeries = buildDailySeriesRange(startMonth, endMonth, events, metric);
   const points: SeriesPoint[] = [];
   const index = new Map<string, SeriesPoint>();
 
@@ -385,10 +379,10 @@ function LineChartHotspots({
           );
         })}
       </div>
-      <div className="tm-analytics-point-layer tm-elegant-analytics-only" aria-hidden="true">
+      <div className="tm-analytics-point-layer" aria-hidden="true">
         {points.map((point, index) => (
           <span
-            key={`elegant-point-${formatPointDate(point.date, granularity)}`}
+            key={`chart-point-${formatPointDate(point.date, granularity)}`}
             className={`tm-analytics-point${
               index === activeIndex ? ' tm-analytics-point--active' : ''
             }`}
@@ -445,26 +439,21 @@ export function AnalyticsPage() {
     load();
   }, []);
 
-  const tasksById = useMemo(
-    () => new Map(tasks.map((task) => [task.id, task])),
-    [tasks]
-  );
-
   const weeklySeries = useMemo(
-    () => buildDailySeries(7, events, tasksById, metric),
-    [events, tasksById, metric]
+    () => buildDailySeries(7, events, metric),
+    [events, metric]
   );
   const monthlySeries = useMemo(
-    () => buildDailySeries(30, events, tasksById, metric),
-    [events, tasksById, metric]
+    () => buildDailySeries(30, events, metric),
+    [events, metric]
   );
   const quarterSeries = useMemo(
-    () => buildMonthlySeries(4, events, tasksById, metric),
-    [events, tasksById, metric]
+    () => buildMonthlySeries(4, events, metric),
+    [events, metric]
   );
   const yearSeries = useMemo(
-    () => buildMonthlySeries(12, events, tasksById, metric),
-    [events, tasksById, metric]
+    () => buildMonthlySeries(12, events, metric),
+    [events, metric]
   );
 
   const weeklyTotal = useMemo(

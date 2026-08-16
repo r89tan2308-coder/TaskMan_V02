@@ -25,6 +25,10 @@ export interface LoggedTaskEventResult {
   projectBonus: ProjectCompletionBonusAward | null;
 }
 
+export interface TaskEventOptions {
+  reversesEventId?: string;
+}
+
 const generateId = (): string => {
   const uuid =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -46,9 +50,88 @@ const toIsoTimestamp = (occurredAt?: string | number | Date) => {
   return new Date().toISOString();
 };
 
-const buildTaskEvent = (task: Task, eventType: TaskEventType, createdAt: string): LedgerEvent => {
+const isUndoTaskEvent = (event: LedgerEvent) =>
+  event.note === 'TASK_UNDO' ||
+  event.note === 'undo' ||
+  event.meta?.eventType === 'TASK_UNDO';
+
+const isDoneTaskEvent = (event: LedgerEvent) => {
+  if (
+    isUndoTaskEvent(event) ||
+    event.note === 'TASK_MISSED' ||
+    event.meta?.eventType === 'TASK_MISSED'
+  ) {
+    return false;
+  }
+  if (event.note === 'TASK_DONE' || event.meta?.eventType === 'TASK_DONE') return true;
+  return event.deltaXp > 0;
+};
+
+const findUndoTargetEvent = (
+  events: LedgerEvent[],
+  taskId: string,
+  requestedEventId?: string
+) => {
+  const reversedEventIds = new Set<string>();
+  const doneEvents: LedgerEvent[] = [];
+  const orderedEvents = events
+    .map((event, index) => ({ event, index }))
+    .filter(({ event }) => event.kind === 'task' && event.taskId === taskId)
+    .sort((left, right) => {
+      const leftTime = Date.parse(left.event.createdAt);
+      const rightTime = Date.parse(right.event.createdAt);
+      if (!Number.isNaN(leftTime) && !Number.isNaN(rightTime) && leftTime !== rightTime) {
+        return leftTime - rightTime;
+      }
+      return left.index - right.index;
+    });
+
+  for (const { event } of orderedEvents) {
+    if (isDoneTaskEvent(event)) {
+      doneEvents.push(event);
+      continue;
+    }
+    if (!isUndoTaskEvent(event)) continue;
+
+    const explicitTargetId = event.meta?.reversesEventId;
+    if (typeof explicitTargetId === 'string' && explicitTargetId) {
+      reversedEventIds.add(explicitTargetId);
+      continue;
+    }
+
+    for (let index = doneEvents.length - 1; index >= 0; index -= 1) {
+      const candidate = doneEvents[index];
+      if (reversedEventIds.has(candidate.id)) continue;
+      reversedEventIds.add(candidate.id);
+      break;
+    }
+  }
+
+  if (requestedEventId) {
+    const requested = doneEvents.find((event) => event.id === requestedEventId);
+    return requested && !reversedEventIds.has(requested.id) ? requested : null;
+  }
+
+  for (let index = doneEvents.length - 1; index >= 0; index -= 1) {
+    const candidate = doneEvents[index];
+    if (!reversedEventIds.has(candidate.id)) return candidate;
+  }
+  return null;
+};
+
+const buildTaskEvent = (
+  task: Task,
+  eventType: TaskEventType,
+  createdAt: string,
+  undoTarget?: LedgerEvent
+): LedgerEvent => {
   const baseXp = xpForTask(task);
-  const deltaXp = eventType === 'TASK_DONE' ? baseXp : -baseXp;
+  const deltaXp =
+    eventType === 'TASK_DONE'
+      ? baseXp
+      : eventType === 'TASK_UNDO' && undoTarget
+        ? -undoTarget.deltaXp
+        : -baseXp;
   return {
     id: generateId(),
     kind: 'task',
@@ -59,7 +142,8 @@ const buildTaskEvent = (task: Task, eventType: TaskEventType, createdAt: string)
     meta: {
       eventType,
       refId: task.id,
-      projectId: task.projectId ?? null
+      projectId: task.projectId ?? null,
+      ...(undoTarget ? { reversesEventId: undoTarget.id } : {})
     }
   };
 };
@@ -121,13 +205,23 @@ const maybeAwardProjectCompletionBonus = async (
 export async function logTaskEvent(
   task: Task,
   eventType: TaskEventType,
-  occurredAt?: string | number | Date
+  occurredAt?: string | number | Date,
+  options: TaskEventOptions = {}
 ): Promise<LoggedTaskEventResult> {
   const createdAt = toIsoTimestamp(occurredAt);
-  const event = buildTaskEvent(task, eventType, createdAt);
+  let event!: LedgerEvent;
   let projectBonus: ProjectCompletionBonusAward | null = null;
 
   await db.transaction('rw', [db.tasks, db.projects, db.ledgerEvents], async () => {
+    const undoTarget =
+      eventType === 'TASK_UNDO'
+        ? findUndoTargetEvent(await listEvents(), task.id, options.reversesEventId)
+        : undefined;
+    if (eventType === 'TASK_UNDO' && !undoTarget) {
+      throw new Error('No completed task event is available to undo');
+    }
+
+    event = buildTaskEvent(task, eventType, createdAt, undoTarget ?? undefined);
     await addEvent(event);
     projectBonus =
       eventType === 'TASK_DONE' ? await maybeAwardProjectCompletionBonus(task, createdAt) : null;
@@ -140,9 +234,10 @@ export async function logTaskEvent(
 export async function logTaskEventByTaskId(
   taskId: string,
   eventType: TaskEventType,
-  occurredAt?: string | number | Date
+  occurredAt?: string | number | Date,
+  options?: TaskEventOptions
 ): Promise<LoggedTaskEventResult> {
   const task = await repoGetTask(taskId);
   if (!task) throw new Error('Task not found');
-  return logTaskEvent(task, eventType, occurredAt);
+  return logTaskEvent(task, eventType, occurredAt, options);
 }

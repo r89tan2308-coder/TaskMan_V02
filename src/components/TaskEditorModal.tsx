@@ -16,6 +16,8 @@ import {
 } from '../entities/task/weekdays';
 import { createProject } from '../services/projectsService';
 import { createTask, updateTask } from '../services/tasksService';
+import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
+import { DEFAULT_TASK_XP, resolveTaskXpOverrideForSave, xpForTask } from '../logic/xp';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
 import { showAppAlert } from './AppDialog';
 
@@ -228,6 +230,7 @@ const normalizeProgressValue = (value: number) => {
 const getPortalThemeClassName = () => {
   if (typeof document === 'undefined') return '';
   const appRoot = document.querySelector('.tm-app');
+  if (appRoot?.classList.contains('tm-theme-instrument')) return 'tm-theme-instrument';
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
   if (appRoot?.classList.contains('tm-theme-elegant')) return 'tm-theme-elegant';
   if (appRoot?.classList.contains('tm-theme-hud')) return 'tm-theme-hud';
@@ -578,7 +581,7 @@ export function TaskEditorModal({
   const [periodicity, setPeriodicity] = useState<Periodicity>('one-time');
   const [quotaCount, setQuotaCount] = useState('');
   const [quotaPer, setQuotaPer] = useState<'week' | 'month'>('week');
-  const [value, setValue] = useState(5);
+  const [value, setValue] = useState(DEFAULT_TASK_XP);
   const [comment, setComment] = useState('');
   const [completionReward, setCompletionReward] = useState('');
   const [checklistDraft, setChecklistDraft] = useState<TaskChecklistItem[]>([]);
@@ -595,6 +598,7 @@ export function TaskEditorModal({
   const [saving, setSaving] = useState(false);
   const [activeChip, setActiveChip] = useState<EditorChip | null>(null);
   const savingRef = useRef(false);
+  const valueChangedRef = useRef(false);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const titleInputId = useId();
@@ -628,9 +632,7 @@ export function TaskEditorModal({
           : ''
       );
       setQuotaPer(activeTask.quota?.per === 'month' ? 'month' : 'week');
-      setValue(
-        Math.min(10, Math.max(1, typeof activeTask.xpOverride === 'number' ? activeTask.xpOverride : 5))
-      );
+      setValue(xpForTask(activeTask));
       setComment(activeTask.comment ?? '');
       setCompletionReward(activeTask.completionReward ?? '');
       const sortedChecklist = Array.isArray(activeTask.checklist)
@@ -675,6 +677,7 @@ export function TaskEditorModal({
         }
         return null;
       });
+      valueChangedRef.current = false;
       savingRef.current = false;
       return;
     }
@@ -685,7 +688,7 @@ export function TaskEditorModal({
     setPeriodicity('one-time');
     setQuotaCount('');
     setQuotaPer('week');
-    setValue(5);
+    setValue(DEFAULT_TASK_XP);
     setComment('');
     setCompletionReward('');
     setChecklistDraft([]);
@@ -702,6 +705,7 @@ export function TaskEditorModal({
     setSaving(false);
     setActiveChip(null);
     savingRef.current = false;
+    valueChangedRef.current = false;
   }, [activeTask, contextProject?.id, defaultBucket, isEditMode, open]);
 
   useEffect(() => {
@@ -792,7 +796,11 @@ export function TaskEditorModal({
     savingRef.current = true;
     setSaving(true);
     try {
-      const xpOverride = Math.min(10, Math.max(1, value));
+      const xpOverride = resolveTaskXpOverrideForSave(
+        activeTask?.xpOverride,
+        value,
+        !isEditMode || valueChangedRef.current
+      );
       const commentValue = comment.trim();
       const completionRewardValue = completionReward.trim();
       const pendingChecklist = parseChecklistInput(checklistAddInput);
@@ -865,6 +873,7 @@ export function TaskEditorModal({
       }
 
       await onSaved();
+      emitElegantSound({ type: 'confirm' });
       onClose();
     } catch (error) {
       await showAppAlert(error instanceof Error ? error.message : copy.saveFailed);
@@ -1296,7 +1305,10 @@ export function TaskEditorModal({
                 max={10}
                 step={1}
                 value={value}
-                onChange={(event) => setValue(Number(event.target.value))}
+                onChange={(event) => {
+                  valueChangedRef.current = true;
+                  setValue(Number(event.target.value));
+                }}
                 className="tm-range"
                 disabled={saving}
               />

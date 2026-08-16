@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent
+} from 'react';
 import { showAppAlert, showAppConfirm } from '../../components/AppDialog';
 import { useLocale, type AppLocale } from '../../i18n/appLocale';
 import { emitPetEvent } from '../pet/petEvents';
@@ -60,9 +69,9 @@ const CONTROL_BUTTONS: Array<{
 }> = [
   { action: 'move-left', text: '←' },
   { action: 'rotate-cw', text: '⟳' },
-  { action: 'move-right', text: '→' },
+  { action: 'hard-drop', text: '⤓' },
   { action: 'soft-drop', text: '↓' },
-  { action: 'hard-drop', text: '⤓' }
+  { action: 'move-right', text: '→' },
 ];
 
 const TETRIS_COPY = {
@@ -237,29 +246,31 @@ function createPreviewBoard(type: TetrominoType | null) {
   return grid;
 }
 
-function renderBoardCell(
-  cell: TetrominoType | null,
-  key: string,
-  selectedSkin: TetrisSkinId,
-  skinLabels: Record<TetrisSkinId, string>
-) {
+const TetrisBoardCell = memo(function TetrisBoardCell({
+  cell,
+  selectedSkin,
+  skinLabel
+}: {
+  cell: TetrominoType | null;
+  selectedSkin: TetrisSkinId;
+  skinLabel: string;
+}) {
   if (!cell) {
-    return <div key={key} className="tm-tetris-cell tm-tetris-cell-empty" aria-hidden="true" />;
+    return <div className="tm-tetris-cell tm-tetris-cell-empty" aria-hidden="true" />;
   }
 
   const skin = TILE_SKINS[selectedSkin];
 
   return (
     <div
-      key={key}
       className={`tm-tetris-cell tm-tetris-cell-filled ${skin.className}`}
-      title={skinLabels[selectedSkin]}
+      title={skinLabel}
       aria-hidden="true"
     >
       <span>{skin.symbol}</span>
     </div>
   );
-}
+});
 
 function renderGrid(
   grid: BoardMatrix | Array<Array<TetrominoType | null>>,
@@ -268,9 +279,14 @@ function renderGrid(
   skinLabels: Record<TetrisSkinId, string>
 ) {
   return grid.flatMap((row, rowIndex) =>
-    row.map((cell, columnIndex) =>
-      renderBoardCell(cell, `${prefix}-${rowIndex}-${columnIndex}`, selectedSkin, skinLabels)
-    )
+    row.map((cell, columnIndex) => (
+      <TetrisBoardCell
+        key={`${prefix}-${rowIndex}-${columnIndex}`}
+        cell={cell}
+        selectedSkin={selectedSkin}
+        skinLabel={skinLabels[selectedSkin]}
+      />
+    ))
   );
 }
 
@@ -285,6 +301,23 @@ export function TetrisPage({ onBack }: { onBack: () => void }) {
   const sessionStartedAtRef = useRef<number | null>(null);
   const recordedSessionRef = useRef<number | null>(null);
   const observedLinesRef = useRef(0);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    const scrollY = window.scrollY;
+    const rootAlreadyLocked = root.classList.contains('tm-tetris-active');
+    const bodyAlreadyLocked = body.classList.contains('tm-tetris-active');
+
+    root.classList.add('tm-tetris-active');
+    body.classList.add('tm-tetris-active');
+
+    return () => {
+      if (!rootAlreadyLocked) root.classList.remove('tm-tetris-active');
+      if (!bodyAlreadyLocked) body.classList.remove('tm-tetris-active');
+      window.scrollTo(0, scrollY);
+    };
+  }, []);
 
   useEffect(() => {
     const loadState = async () => {
@@ -416,10 +449,19 @@ export function TetrisPage({ onBack }: { onBack: () => void }) {
     });
   };
 
-  const handleGameAction = (action: TetrisAction) => {
+  const handleGameAction = useCallback((action: TetrisAction) => {
     if (phase !== 'running') return;
     setGame((previous) => (previous ? applyAction(previous, action) : previous));
-  };
+  }, [phase]);
+
+  const handleControlPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLButtonElement>, action: TetrisAction) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      event.preventDefault();
+      handleGameAction(action);
+    },
+    [handleGameAction]
+  );
 
   const handleSkinChange = (nextSkin: TetrisSkinId) => {
     if (nextSkin === selectedSkin) return;
@@ -444,9 +486,12 @@ export function TetrisPage({ onBack }: { onBack: () => void }) {
     }
   };
 
-  const visibleBoard = game ? getVisibleBoard(game) : createEmptyBoard();
+  const visibleBoard = useMemo(
+    () => (game ? getVisibleBoard(game) : createEmptyBoard()),
+    [game]
+  );
   const nextPiece = game ? getNextPieceType(game) : null;
-  const previewBoard = createPreviewBoard(nextPiece);
+  const previewBoard = useMemo(() => createPreviewBoard(nextPiece), [nextPiece]);
   const score = game?.score ?? 0;
   const lines = game?.lines ?? 0;
   const level = game?.level ?? 1;
@@ -461,19 +506,19 @@ export function TetrisPage({ onBack }: { onBack: () => void }) {
       : copy.statuses.running;
 
   return (
-    <div className="min-h-screen">
-      <div className="max-w-6xl mx-auto px-2 sm:px-4 py-8">
-        <div className="tm-frame tm-reveal space-y-4 p-3 sm:p-6">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+    <div className={`tm-tetris-page tm-tetris-phase-${phase}`}>
+      <div className="tm-tetris-viewport max-w-6xl mx-auto px-2 sm:px-4 py-8">
+        <div className="tm-frame tm-reveal tm-tetris-frame space-y-4 p-3 sm:p-6">
+          <div className="tm-tetris-header flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <button onClick={onBack} className="tm-button tm-button-ghost">
                   {copy.back}
                 </button>
-                <span className="tm-tetris-chip">{copy.moduleChip}</span>
+                <span className="tm-tetris-chip tm-tetris-module-chip">{copy.moduleChip}</span>
               </div>
               <h1 className="text-3xl font-semibold tm-title">Tetris</h1>
-              <p className="text-sm text-amber-200/75 max-w-2xl">
+              <p className="tm-tetris-description text-sm text-amber-200/75 max-w-2xl">
                 {copy.description}
               </p>
             </div>
@@ -484,18 +529,34 @@ export function TetrisPage({ onBack }: { onBack: () => void }) {
           </div>
 
           <div className="tm-tetris-layout">
-            <section className="tm-panel p-3 sm:p-4 space-y-4">
-              <div className="flex flex-wrap gap-2">
-                <button onClick={beginGame} className="tm-button tm-button-gold">
+            <section className="tm-panel tm-tetris-main-panel p-3 sm:p-4 space-y-4">
+              <div className="tm-tetris-toolbar flex flex-wrap gap-2">
+                <button onClick={beginGame} className="tm-button tm-button-gold tm-tetris-session-button">
                   {phase === 'idle' ? copy.start : copy.restart}
                 </button>
                 <button
                   onClick={handlePause}
-                  className="tm-button tm-button-steel"
+                  className="tm-button tm-button-steel tm-tetris-session-button"
                   disabled={phase === 'idle' || phase === 'game-over'}
                 >
                   {phase === 'paused' ? copy.resume : copy.pause}
                 </button>
+                <div
+                  className="tm-tetris-mobile-next"
+                  role="img"
+                  aria-label={copy.nextPiece + ': ' + (nextPiece ?? '')}
+                >
+                  <span className="sr-only">{copy.nextPiece}</span>
+                  <div className="tm-tetris-preview tm-tetris-preview-mobile" aria-hidden="true">
+                    {renderGrid(previewBoard, 'mobile-preview', selectedSkin, copy.skins)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="tm-tetris-mobile-hud" aria-live="polite">
+                <span>{copy.score}: <strong>{score}</strong></span>
+                <span>{copy.lines}: <strong>{lines}</strong></span>
+                <span>{copy.level}: <strong>{level}</strong></span>
               </div>
 
               <div className="tm-tetris-board-wrap">
@@ -549,7 +610,10 @@ export function TetrisPage({ onBack }: { onBack: () => void }) {
                   return (
                     <button
                       key={button.action}
-                      onClick={() => handleGameAction(button.action)}
+                      onPointerDown={(event) => handleControlPointerDown(event, button.action)}
+                      onClick={(event) => {
+                        if (event.detail === 0) handleGameAction(button.action);
+                      }}
                       className="tm-button tm-button-primary tm-tetris-control"
                       disabled={phase !== 'running'}
                       aria-label={title}
@@ -561,7 +625,7 @@ export function TetrisPage({ onBack }: { onBack: () => void }) {
                 })}
               </div>
 
-              <div className="tm-panel-soft p-3 space-y-2">
+              <div className="tm-panel-soft tm-tetris-help-panel p-3 space-y-2">
                 <p className="text-xs text-amber-200/65 uppercase tracking-[0.2em]">{copy.controls}</p>
                 <p className="text-sm text-amber-100">
                   {copy.controlsHint}
@@ -569,7 +633,7 @@ export function TetrisPage({ onBack }: { onBack: () => void }) {
               </div>
             </section>
 
-            <aside className="space-y-4">
+            <aside className="tm-tetris-aside space-y-4">
               <section className="tm-panel p-3 sm:p-4 space-y-3">
                 <p className="text-xs text-amber-200/65 uppercase tracking-[0.2em]">
                   {copy.skinSection}

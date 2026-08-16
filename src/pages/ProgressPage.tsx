@@ -60,6 +60,7 @@ export function ProgressPage({
                 type="button"
                 role="tab"
                 aria-selected={tab === progressTab}
+                data-progress-tab={progressTab}
                 className={`tm-tab tm-tab-sm tm-progress-tab tm-segmented-item ${
                   tab === progressTab ? 'tm-tab-active is-selected' : ''
                 }`}

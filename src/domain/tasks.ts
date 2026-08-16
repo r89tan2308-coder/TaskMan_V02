@@ -16,7 +16,7 @@ export interface Task {
   periodicity: Periodicity;
   deadline?: string; // ISO datetime
   reminder?: TaskReminder;
-  xpOverride?: number; // optional per-task XP override; otherwise use rarity defaults
+  xpOverride?: number; // canonical task XP is 1-10; legacy data may contain older values
   createdAt: string; // ISO datetime
   updatedAt: string; // ISO datetime
 }

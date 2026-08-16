@@ -1,5 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const dbHarness = vi.hoisted(() => ({
+  state: {
+    createdProjects: [] as string[],
+    createdTasks: [] as string[],
+    transactionDepth: 0
+  },
+  db: {
+    projects: { name: 'projects' },
+    tasks: { name: 'tasks' },
+    ledgerEvents: { name: 'ledgerEvents' },
+    transaction: vi.fn()
+  }
+}));
+
+vi.mock('../db', () => ({ db: dbHarness.db }));
+
 vi.mock('../db/repositories/ledgerRepo', () => ({
   listEvents: vi.fn()
 }));
@@ -37,6 +53,25 @@ const createTaskMock = vi.mocked(createTask);
 describe('planTransferService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    dbHarness.state.createdProjects = [];
+    dbHarness.state.createdTasks = [];
+    dbHarness.state.transactionDepth = 0;
+    dbHarness.db.transaction.mockImplementation(
+      async (_mode: string, _tables: unknown[], callback: () => Promise<unknown>) => {
+        const previousProjects = [...dbHarness.state.createdProjects];
+        const previousTasks = [...dbHarness.state.createdTasks];
+        dbHarness.state.transactionDepth += 1;
+        try {
+          return await callback();
+        } catch (error) {
+          dbHarness.state.createdProjects = previousProjects;
+          dbHarness.state.createdTasks = previousTasks;
+          throw error;
+        } finally {
+          dbHarness.state.transactionDepth -= 1;
+        }
+      }
+    );
     listEventsMock.mockResolvedValue([]);
     listProjectsMock.mockResolvedValue([]);
     createProjectMock.mockResolvedValue('project-created');
@@ -222,8 +257,8 @@ describe('planTransferService', () => {
     }
   );
 
-  it.each([0.1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
-    'rejects unsafe or fractional task value %s',
+  it.each([0, 0.1, 1.5, 11, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects out-of-range, unsafe, or fractional task value %s',
     (value) => {
       expect(() =>
         validatePlanImportPayload({
@@ -442,6 +477,52 @@ describe('planTransferService', () => {
       xpOverride: 7
     });
     expect(result.createdProjects).toBe(1);
+    expect(dbHarness.db.transaction).toHaveBeenCalledWith(
+      'rw',
+      [dbHarness.db.projects, dbHarness.db.tasks, dbHarness.db.ledgerEvents],
+      expect.any(Function)
+    );
     expect(result.createdTasks).toBe(1);
+  });
+
+  it('rolls back created projects and tasks when a task write fails', async () => {
+    createProjectMock.mockImplementation(async ({ title }) => {
+      expect(dbHarness.state.transactionDepth).toBeGreaterThan(0);
+      const id = `created-${title}`;
+      dbHarness.state.createdProjects.push(id);
+      return id;
+    });
+    createTaskMock.mockImplementation(async ({ title }) => {
+      expect(dbHarness.state.transactionDepth).toBeGreaterThan(0);
+      dbHarness.state.createdTasks.push(title);
+      throw new Error('task write failed');
+    });
+
+    const preview = await preparePlanImportPreview({
+      schemaVersion: 1,
+      createProjects: [{ clientId: 'proj-a', title: 'Alpha' }],
+      createTasks: [
+        {
+          title: 'Task A',
+          projectRef: 'proj-a',
+          bucket: 'today',
+          dueDate: null,
+          periodicity: 'one-time',
+          rarity: 'common',
+          value: 5
+        }
+      ]
+    });
+
+    await expect(
+      applyPlanImportSelection(preview, {
+        projectClientIds: ['proj-a'],
+        taskIds: ['task:0']
+      })
+    ).rejects.toThrow('task write failed');
+
+    expect(dbHarness.state.createdProjects).toEqual([]);
+    expect(dbHarness.state.createdTasks).toEqual([]);
+    expect(dbHarness.db.transaction).toHaveBeenCalledTimes(1);
   });
 });

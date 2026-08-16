@@ -33,7 +33,7 @@ export interface Task {
   allowedWeekdays?: AllowedWeekday[];
   deadline?: string; // ISO datetime
   reminder?: TaskReminder;
-  xpOverride?: number; // optional per-task XP override; otherwise use rarity defaults
+  xpOverride?: number; // canonical task XP is 1-10; legacy backups may contain older values
   progressEnabled?: boolean;
   progressValue?: number; // 0-100 percent when enabled
   sortOrder?: number; // manual ordering value; higher means closer to top

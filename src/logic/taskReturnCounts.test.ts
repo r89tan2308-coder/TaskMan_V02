@@ -72,4 +72,20 @@ describe('task return counts', () => {
 
     expect(getTaskReturnCounts([dailyTask], [], referenceDate).todayIncompleteCount).toBe(1);
   });
+
+  it('does not badge a recurring task on an excluded weekday', () => {
+    const referenceDate = new Date(2026, 3, 15, 12, 0);
+    const task = buildTask({
+      id: 'weekday-task',
+      periodicity: 'daily',
+      allowedWeekdays: [1],
+      deadline: localIso(2026, 4, 13, 9, 0)
+    });
+
+    expect(getTaskReturnCounts([task], [], referenceDate)).toEqual({
+      badgeCount: 0,
+      overdueIncompleteCount: 0,
+      todayIncompleteCount: 0
+    });
+  });
 });

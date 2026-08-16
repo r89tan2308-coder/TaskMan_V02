@@ -209,4 +209,30 @@ describe('taskStatus', () => {
       new Set([completed.id])
     );
   });
+
+  it('keeps a recurring task pending on a weekday excluded by its schedule', () => {
+    const task = buildTask({
+      id: 'weekday-task',
+      periodicity: 'daily',
+      allowedWeekdays: [1],
+      deadline: localIso(2026, 4, 13, 9, 0)
+    });
+
+    expect(getStatus(task, [], new Date(2026, 3, 15, 12, 0))).toBe('pending');
+  });
+
+  it('uses the explicit done event type even when its XP delta is zero', () => {
+    const task = buildTask({ id: 'zero-xp-done' });
+    const referenceDate = new Date(2026, 3, 17, 12, 0);
+    const event = buildEvent({
+      taskId: task.id,
+      createdAt: localIso(2026, 4, 17, 11, 0),
+      deltaXp: 0,
+      note: 'TASK_DONE',
+      meta: { eventType: 'TASK_DONE' }
+    });
+
+    expect(getStatus(task, [event], referenceDate)).toBe('completed');
+    expect(getCompletedTodayTaskIds([task], [event], referenceDate)).toEqual(new Set([task.id]));
+  });
 });

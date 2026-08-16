@@ -1,5 +1,6 @@
 import { LedgerEvent } from '../entities/ledger/types';
 import { Task } from '../entities/task/types';
+import { isTaskAllowedOnDate } from '../entities/task/weekdays';
 
 export type TaskStatus = 'pending' | 'overdue' | 'completed' | 'missed';
 
@@ -8,10 +9,10 @@ const isSameLocalDate = (left: Date, right: Date) =>
   left.getMonth() === right.getMonth() &&
   left.getDate() === right.getDate();
 
-const startOfLocalDay = (date: Date) =>
+export const startOfLocalDay = (date: Date) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate());
 
-const startOfLocalWeek = (date: Date) => {
+export const startOfLocalWeek = (date: Date) => {
   const start = startOfLocalDay(date);
   const day = start.getDay();
   const diff = (day + 6) % 7;
@@ -60,7 +61,7 @@ const buildDateWithTime = (year: number, monthIndex: number, day: number, timeSo
   );
 };
 
-const getCurrentPeriodDeadline = (task: Task, now = new Date()) => {
+export const getCurrentPeriodDeadline = (task: Task, now = new Date()) => {
   const anchor = parseIsoDate(task.deadline);
   if (!anchor) return null;
   if (task.periodicity === 'one-time') return anchor;
@@ -94,7 +95,7 @@ const getCurrentPeriodDeadline = (task: Task, now = new Date()) => {
   return anchor;
 };
 
-const getTaskPeriodKey = (task: Task, date: Date) => {
+export const getTaskPeriodKey = (task: Task, date: Date) => {
   if (task.periodicity === 'one-time') return 'one-time';
   if (task.periodicity === 'daily') {
     return `day:${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
@@ -114,7 +115,7 @@ const getTaskPeriodKey = (task: Task, date: Date) => {
   return 'unknown';
 };
 
-const getLatestEventForTaskPeriod = (task: Task, events: LedgerEvent[], referenceDate: Date) => {
+export const getLatestEventForTaskPeriod = (task: Task, events: LedgerEvent[], referenceDate: Date) => {
   const targetKey = getTaskPeriodKey(task, referenceDate);
   let latest: LedgerEvent | null = null;
   let latestTime = NaN;
@@ -143,6 +144,9 @@ export const isDoneEvent = (event: LedgerEvent) =>
   event.note === 'TASK_DONE' ||
   event.meta?.eventType === 'TASK_DONE' ||
   event.deltaXp > 0;
+
+export const isTaskAllowedInTodayFlow = (task: Task, date: Date) =>
+  task.periodicity === 'one-time' ? true : isTaskAllowedOnDate(task, date);
 
 export const buildTaskStatusById = (
   tasks: Task[],
@@ -180,6 +184,11 @@ export const buildTaskStatusById = (
     }
 
     const currentDeadline = getCurrentPeriodDeadline(task, referenceDate);
+    if (!isTaskAllowedInTodayFlow(task, referenceDate)) {
+      nextStatusById[task.id] = 'pending';
+      continue;
+    }
+
     nextStatusById[task.id] =
       currentDeadline && currentDeadline.getTime() < referenceDate.getTime()
         ? 'overdue'
@@ -213,7 +222,7 @@ export const getCompletedTodayTaskIds = (tasks: Task[], events: LedgerEvent[], r
   const completedToday = new Set<string>();
   for (const [taskId, event] of latestByTaskIdToday.entries()) {
     if (isUndoEvent(event) || isMissedEvent(event)) continue;
-    if (event.deltaXp > 0) {
+    if (isDoneEvent(event)) {
       completedToday.add(taskId);
     }
   }

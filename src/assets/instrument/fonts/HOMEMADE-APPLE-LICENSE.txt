@@ -1,0 +1,9 @@
+Copyright (c) 2010, Font Diner, Inc (http://www.fontdiner.com/),
+with Reserved Font Name "Homemade Apple".
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://openfontlicense.org
+
+(Full OFL text same as other instrument fonts; source: Google Fonts "Homemade Apple".)
+Digits 0-9 subset embedded as Instrument Scratched Digits for TaskMan queue counts.

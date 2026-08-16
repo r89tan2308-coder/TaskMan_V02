@@ -224,4 +224,44 @@ describe('taskEventService project completion transaction', () => {
     expect(harness.state.project?.completionBonusEventId).toBe(bonusEvents[0].id);
     expect(harness.state.outsideTransactionCalls).toEqual([]);
   });
+
+  it('undoes the original completion delta after the task XP value changes', async () => {
+    const completion = makeDoneEvent('task-3');
+    harness.state.events = [completion];
+    const editedTask = makeTask('task-3', { xpOverride: 10 });
+
+    const result = await logTaskEvent(
+      editedTask,
+      'TASK_UNDO',
+      '2026-06-26T09:00:00.000Z',
+      { reversesEventId: completion.id }
+    );
+
+    expect(result.event.deltaXp).toBe(-completion.deltaXp);
+    expect(result.event.meta).toMatchObject({
+      eventType: 'TASK_UNDO',
+      reversesEventId: completion.id
+    });
+    expect(harness.state.events.reduce((sum, event) => sum + event.deltaXp, 0)).toBe(0);
+  });
+
+  it('does not allow the same completion event to be undone twice', async () => {
+    const completion = makeDoneEvent('task-3');
+    harness.state.events = [completion];
+    const task = makeTask('task-3', { xpOverride: 10 });
+
+    await logTaskEvent(task, 'TASK_UNDO', '2026-06-26T09:00:00.000Z', {
+      reversesEventId: completion.id
+    });
+    const committedEvents = [...harness.state.events];
+
+    await expect(
+      logTaskEvent(task, 'TASK_UNDO', '2026-06-26T10:00:00.000Z', {
+        reversesEventId: completion.id
+      })
+    ).rejects.toThrow(/available to undo/i);
+
+    expect(harness.state.events).toEqual(committedEvents);
+    expect(harness.scheduleAppBadgeRefresh).toHaveBeenCalledTimes(1);
+  });
 });
