@@ -10,7 +10,8 @@ const harness = vi.hoisted(() => {
     transactionTail: Promise.resolve() as Promise<unknown>
   };
   const db = {
-    rewards: { get: vi.fn() },
+    rewards: { get: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    appMeta: { get: vi.fn(), put: vi.fn() },
     ledgerEvents: { name: 'ledgerEvents' },
     transaction: vi.fn()
   };
@@ -24,6 +25,9 @@ vi.mock('../db/repositories/ledgerRepo', () => ({
 }));
 
 import { purchaseReward, RewardPurchaseError } from './rewardPurchaseService';
+import { EditConflictError } from './editConflict';
+import { removeReward, setRewardPin, updateReward } from './rewardsService';
+import { RestoreConflictError } from './restoreVersion';
 
 const now = new Date('2026-07-25T12:00:00.000Z');
 
@@ -90,8 +94,8 @@ describe('rewardPurchaseService', () => {
     harness.state.events = [fundingEvent(10)];
 
     const results = await Promise.allSettled([
-      purchaseReward('reward-1', now),
-      purchaseReward('reward-1', now)
+      purchaseReward(makeReward(), null, now),
+      purchaseReward(makeReward(), null, now)
     ]);
 
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
@@ -108,17 +112,75 @@ describe('rewardPurchaseService', () => {
     harness.state.rewards.set('reward-1', makeReward({ cost: 1, repeatable: false }));
     harness.state.events = [fundingEvent(10)];
 
-    await purchaseReward('reward-1', now);
-    await expect(purchaseReward('reward-1', now)).rejects.toMatchObject({
+    const displayed = makeReward({ cost: 1, repeatable: false });
+    await purchaseReward(displayed, null, now);
+    await expect(purchaseReward(displayed, null, now)).rejects.toMatchObject({
       code: 'already-purchased'
     });
+  });
+
+  it('charges a repeatable reward again only when its cooldown expires', async () => {
+    const reward = makeReward({ cost: 5, cooldownHours: 1 });
+    harness.state.rewards.set(reward.id, reward);
+    harness.state.events = [fundingEvent(10)];
+    await purchaseReward(reward, null, now);
+    await expect(purchaseReward(reward, null, new Date(now.getTime() + 3_599_999)))
+      .rejects.toMatchObject({ code: 'cooldown-active' });
+    await expect(purchaseReward(reward, null, new Date(now.getTime() + 3_600_000)))
+      .resolves.toMatchObject({ balanceAfter: 0 });
+    expect(harness.addEvent).toHaveBeenCalledTimes(2);
   });
 
   it('does not write a ledger event when funds are insufficient', async () => {
     harness.state.events = [fundingEvent(2)];
 
-    await expect(purchaseReward('reward-1', now)).rejects.toBeInstanceOf(RewardPurchaseError);
+    await expect(purchaseReward(makeReward(), null, now)).rejects.toBeInstanceOf(RewardPurchaseError);
     expect(harness.state.events).toEqual([fundingEvent(2)]);
     expect(harness.addEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([{ cost: 2 }, { name: 'Old' }, { repeatable: false }, { cooldownHours: 2 }])(
+    'does not charge XP when the displayed terms have changed (%j)', async (displayed) => {
+      harness.state.events = [fundingEvent(10)];
+      await expect(purchaseReward(makeReward(displayed), null, now)).rejects.toMatchObject({ code: 'reward-changed' });
+      expect(harness.addEvent).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a stale purchase even if the restored reward looks identical', async () => {
+    harness.db.appMeta.get.mockResolvedValueOnce({ value: 'restored' });
+    await expect(purchaseReward(makeReward(), null, now)).rejects.toBeInstanceOf(RestoreConflictError);
+    expect(harness.addEvent).not.toHaveBeenCalled();
+  });
+
+  it('merges name and cost but does not overwrite concurrent terms or delete an edited reward', async () => {
+    const displayed = makeReward({ cost: 1 });
+    await updateReward(displayed, { ...displayed, name: 'Coffee' }, null);
+    expect(harness.db.rewards.update).toHaveBeenCalledWith(displayed.id, expect.objectContaining({ name: 'Coffee', cost: 6 }));
+    await expect(updateReward(displayed, { ...displayed, cost: 3 }, null)).rejects.toBeInstanceOf(EditConflictError);
+    await expect(removeReward(displayed, null)).rejects.toBeInstanceOf(EditConflictError);
+    expect(harness.db.rewards.update).toHaveBeenCalledOnce();
+    expect(harness.db.rewards.delete).not.toHaveBeenCalled();
+  });
+
+  it('treats repeatability and the repeat interval as one decision', async () => {
+    harness.state.rewards.set('reward-1', makeReward({ cooldownHours: 4 }));
+    await expect(updateReward(makeReward(), makeReward({ repeatable: false }), null)).rejects.toBeInstanceOf(EditConflictError);
+    expect(harness.db.rewards.update).not.toHaveBeenCalled();
+  });
+
+  it('never recreates or pins a deleted reward', async () => {
+    harness.state.rewards.clear();
+    await expect(updateReward(makeReward(), makeReward(), null)).rejects.toBeInstanceOf(EditConflictError);
+    await expect(setRewardPin(makeReward(), true, null)).rejects.toBeInstanceOf(EditConflictError);
+    expect(harness.db.rewards.update).not.toHaveBeenCalled();
+    expect(harness.db.appMeta.put).not.toHaveBeenCalled();
+  });
+
+  it('cleans up the latest pins atomically during deletion', async () => {
+    harness.db.appMeta.get.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ value: ['other', 'reward-1'] });
+    await removeReward(makeReward(), null);
+    expect(harness.db.appMeta.put).toHaveBeenCalledWith(expect.objectContaining({ key: 'pinnedRewards', value: ['other'] }));
+    expect(harness.db.rewards.delete).toHaveBeenCalledWith('reward-1');
   });
 });

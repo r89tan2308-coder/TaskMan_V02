@@ -17,6 +17,8 @@ const RARITY_STYLES: Record<Rarity, { border: string; text: string; accent: stri
 
 const CALENDAR_COPY = {
   ru: {
+    pageTitle: 'Календарь',
+    intro: 'Ваши задачи в ритме дня, недели и месяца.',
     dateLocale: 'ru-RU',
     periodicityLabels: {
       daily: 'Ежедневно',
@@ -65,6 +67,8 @@ const CALENDAR_COPY = {
     more: (count: number) => `+${count} ещё`
   },
   en: {
+    pageTitle: 'Calendar',
+    intro: 'Your tasks, one day, week, and month at a time.',
     dateLocale: 'en-US',
     periodicityLabels: {
       daily: 'Daily',
@@ -393,7 +397,7 @@ function CalendarDayModal({
   );
 }
 
-export function CalendarPage() {
+export function CalendarPage({ studio = false }: { studio?: boolean }) {
   const { locale } = useLocale();
   const copy = CALENDAR_COPY[locale];
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -539,11 +543,14 @@ export function CalendarPage() {
   );
 
   return (
-    <div className="min-h-screen tm-calendar-page">
+    <div className="min-h-screen tm-calendar-page tm-studio-native-page">
       <div className="tm-calendar-container max-w-5xl mx-auto px-2 sm:px-4 py-8">
         <div className="tm-frame tm-reveal tm-calendar-frame space-y-4 p-3 sm:p-6">
           <div className="tm-calendar-toolbar flex flex-wrap items-center justify-between gap-3">
-            <h1 className="sr-only">Calendar</h1>
+            <div>
+              <h1 className={studio ? 'tm-title tm-studio-page-title' : 'sr-only'}>{copy.pageTitle}</h1>
+              {studio && <p className="tm-studio-page-intro">{copy.intro}</p>}
+            </div>
             <div className="tm-calendar-controls flex flex-wrap items-center gap-2">
               <button onClick={setToday} className="tm-button tm-button-ghost tm-button-sm">
                 {copy.today}
@@ -663,6 +670,10 @@ export function CalendarPage() {
                       key={date.toISOString()}
                       type="button"
                       onClick={() => openDateDetails(date)}
+                      aria-label={toDateLabel(date, locale, { day: 'numeric', month: 'long', year: 'numeric' })}
+                      aria-current={isToday ? 'date' : undefined}
+                      aria-pressed={isSelected}
+                      data-current-month={isCurrentMonth}
                       className={`tm-panel-soft tm-calendar-month-cell p-1.5 sm:p-2 text-left min-h-[72px] sm:min-h-[96px] flex flex-col gap-1 ${
                         isCurrentMonth ? '' : 'opacity-50'
                       } ${isToday ? 'border border-amber-400/60' : ''} ${

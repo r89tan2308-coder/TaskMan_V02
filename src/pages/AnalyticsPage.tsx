@@ -5,6 +5,10 @@ import { Task } from '../entities/task/types';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
 import { xpForTask } from '../logic/xp';
 import { listTasks } from '../services/tasksService';
+import { addDays, buildAnalyticsHistory, buildDailyTotals, getLocalDateKey, type DailyTotals } from '../logic/weeklyReview';
+import { WeeklyReview } from '../components/WeeklyReview';
+
+export { buildDailyTotals };
 
 type AnalyticsMetric = 'xp' | 'tasks';
 type SeriesPoint = { date: Date; value: number };
@@ -40,7 +44,7 @@ const ANALYTICS_COPY = {
     } satisfies Record<AnalyticsMetric, string>,
     metricAria: 'Метрика аналитики',
     periods: {
-      week: 'Неделя',
+      week: 'Последние 7 дней',
       month: 'Месяц',
       quarter: 'Квартал',
       year: 'Год'
@@ -81,7 +85,7 @@ const ANALYTICS_COPY = {
     } satisfies Record<AnalyticsMetric, string>,
     metricAria: 'Analytics metric',
     periods: {
-      week: 'Week',
+      week: 'Last 7 days',
       month: 'Month',
       quarter: 'Quarter',
       year: 'Year'
@@ -113,11 +117,6 @@ type AnalyticsCopy = (typeof ANALYTICS_COPY)[AppLocale];
 const pad2 = (value: number) => value.toString().padStart(2, '0');
 const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
 const startOfMonth = (date: Date) => new Date(date.getFullYear(), date.getMonth(), 1);
-const addDays = (date: Date, amount: number) => {
-  const next = new Date(date);
-  next.setDate(next.getDate() + amount);
-  return next;
-};
 const addMonths = (date: Date, amount: number) =>
   new Date(date.getFullYear(), date.getMonth() + amount, 1);
 
@@ -138,96 +137,49 @@ const buildAxis = (maxValue: number, desiredTicks: number) => {
   return { max: axisMax, ticks };
 };
 
-const getLocalDateKey = (date: Date) =>
-  `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 const getMonthKey = (date: Date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
 const getTaskValue = (task: Task) => xpForTask(task);
 
-export const buildDailySeriesRange = (
+const seriesForRange = (
   startDate: Date,
   endDate: Date,
-  events: LedgerEvent[],
+  totals: DailyTotals,
   metric: AnalyticsMetric
 ): SeriesPoint[] => {
   const start = startOfDay(startDate);
   const end = startOfDay(endDate);
   const points: SeriesPoint[] = [];
-  const index = new Map<string, SeriesPoint>();
-  const latestTaskEventByDay = new Map<string, Map<string, LedgerEvent>>();
-  const adjustmentByDay = new Map<string, number>();
-
   let current = new Date(start);
   while (current <= end) {
-    const point = { date: new Date(current), value: 0 };
-    points.push(point);
-    index.set(getLocalDateKey(current), point);
+    points.push({ date: new Date(current), value: totals.get(getLocalDateKey(current))?.[metric] ?? 0 });
     current = addDays(current, 1);
   }
-
-  for (const event of events) {
-    const eventDate = new Date(event.createdAt);
-    if (Number.isNaN(eventDate.getTime())) continue;
-    const key = getLocalDateKey(eventDate);
-    if (!index.has(key)) continue;
-    if (event.kind === 'task' && event.taskId) {
-      const taskMap = latestTaskEventByDay.get(key) ?? new Map<string, LedgerEvent>();
-      const existing = taskMap.get(event.taskId);
-      if (!existing || Date.parse(existing.createdAt) < Date.parse(event.createdAt)) {
-        taskMap.set(event.taskId, event);
-      }
-      latestTaskEventByDay.set(key, taskMap);
-    } else if (event.kind === 'adjustment') {
-      adjustmentByDay.set(key, (adjustmentByDay.get(key) ?? 0) + event.deltaXp);
-    }
-  }
-
-  for (const point of points) {
-    const key = getLocalDateKey(point.date);
-    const taskMap = latestTaskEventByDay.get(key);
-    if (metric === 'tasks') {
-      let count = 0;
-      if (taskMap) {
-        for (const event of taskMap.values()) {
-          if (event.deltaXp <= 0) continue;
-          count += 1;
-        }
-      }
-      point.value = count;
-      continue;
-    }
-
-    let total = adjustmentByDay.get(key) ?? 0;
-    if (taskMap) {
-      for (const event of taskMap.values()) {
-        if (event.deltaXp <= 0) continue;
-        total += event.deltaXp;
-      }
-    }
-    point.value = total;
-  }
-
   return points;
 };
 
+export const buildDailySeriesRange = (
+  startDate: Date, endDate: Date, events: LedgerEvent[], metric: AnalyticsMetric
+) => seriesForRange(startDate, endDate, buildDailyTotals(events), metric);
+
 const buildDailySeries = (
   days: number,
-  events: LedgerEvent[],
+  totals: DailyTotals,
   metric: AnalyticsMetric
 ) => {
   const end = startOfDay(new Date());
   const start = addDays(end, -(days - 1));
-  return buildDailySeriesRange(start, end, events, metric);
+  return seriesForRange(start, end, totals, metric);
 };
 
 const buildMonthlySeries = (
   months: number,
-  events: LedgerEvent[],
+  totals: DailyTotals,
   metric: AnalyticsMetric
 ): SeriesPoint[] => {
   const currentMonth = startOfMonth(new Date());
   const startMonth = addMonths(currentMonth, -(months - 1));
   const endMonth = addDays(addMonths(currentMonth, 1), -1);
-  const dailySeries = buildDailySeriesRange(startMonth, endMonth, events, metric);
+  const dailySeries = seriesForRange(startMonth, endMonth, totals, metric);
   const points: SeriesPoint[] = [];
   const index = new Map<string, SeriesPoint>();
 
@@ -419,7 +371,8 @@ export function AnalyticsPage() {
   const { locale } = useLocale();
   const copy = ANALYTICS_COPY[locale];
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [events, setEvents] = useState<LedgerEvent[]>([]);
+  const [history, setHistory] = useState(() => buildAnalyticsHistory([]));
+  const { totals } = history;
   const [loading, setLoading] = useState(true);
   const [metric, setMetric] = useState<AnalyticsMetric>('xp');
   const [selectedWeeklyIndex, setSelectedWeeklyIndex] = useState(-1);
@@ -431,7 +384,7 @@ export function AnalyticsPage() {
     setLoading(true);
     const [tasksData, eventsData] = await Promise.all([listTasks(), listEvents()]);
     setTasks(tasksData);
-    setEvents(eventsData);
+    setHistory(buildAnalyticsHistory(eventsData));
     setLoading(false);
   };
 
@@ -440,20 +393,20 @@ export function AnalyticsPage() {
   }, []);
 
   const weeklySeries = useMemo(
-    () => buildDailySeries(7, events, metric),
-    [events, metric]
+    () => buildDailySeries(7, totals, metric),
+    [totals, metric]
   );
   const monthlySeries = useMemo(
-    () => buildDailySeries(30, events, metric),
-    [events, metric]
+    () => buildDailySeries(30, totals, metric),
+    [totals, metric]
   );
   const quarterSeries = useMemo(
-    () => buildMonthlySeries(4, events, metric),
-    [events, metric]
+    () => buildMonthlySeries(4, totals, metric),
+    [totals, metric]
   );
   const yearSeries = useMemo(
-    () => buildMonthlySeries(12, events, metric),
-    [events, metric]
+    () => buildMonthlySeries(12, totals, metric),
+    [totals, metric]
   );
 
   const weeklyTotal = useMemo(
@@ -636,8 +589,9 @@ export function AnalyticsPage() {
     <div className="min-h-screen tm-analytics-page" data-analytics-metric={metric}>
       <div className="max-w-5xl mx-auto px-2 sm:px-4 py-8 tm-analytics-container tm-analytics-shell">
         <div className="tm-frame tm-reveal tm-analytics-frame space-y-6 p-3 sm:p-6">
+          <h1 className="sr-only">{copy.title}</h1>
+          {!loading && <WeeklyReview history={history} tasks={tasks} onTasksChange={setTasks} />}
           <div className="tm-analytics-toolbar flex flex-wrap items-center justify-between gap-3">
-            <h1 className="sr-only">{copy.title}</h1>
             <div className="tm-analytics-intro tm-elegant-analytics-only" aria-hidden="true">
               <span className="tm-analytics-kicker">{copy.ledgerTitle}</span>
               <p className="tm-analytics-intro-copy">{copy.ledgerSubtitle}</p>

@@ -10,10 +10,6 @@ type NotificationLike = {
   requestPermission?: () => Promise<NotificationPermission>;
 };
 
-type NotificationNavigator = Navigator & {
-  serviceWorker?: ServiceWorkerContainer;
-};
-
 const getNotificationApi = (): NotificationLike | undefined =>
   typeof Notification === 'undefined' ? undefined : (Notification as NotificationLike);
 
@@ -49,6 +45,18 @@ export interface SafeNotificationInput {
   title: string;
 }
 
+// serviceWorker.ready can wait forever after failed registration. Query the
+// current worker once, and discard stalled calls instead of queuing old notices.
+const LOOKUP_LIMIT_MS = 5000;
+const withTimeout = <T>(operation: Promise<T>, limit: number) =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Notification request timed out')), limit);
+    operation.then(
+      value => { clearTimeout(timer); resolve(value); },
+      error => { clearTimeout(timer); reject(error); }
+    );
+  });
+
 export const showSafeNotification = async ({
   body,
   tag,
@@ -62,17 +70,22 @@ export const showSafeNotification = async ({
     silent: false
   };
 
+  const started = Date.now();
+  let registration: ServiceWorkerRegistration | undefined;
   try {
-    const notificationNavigator =
-      typeof navigator === 'undefined' ? null : (navigator as NotificationNavigator);
-    const registration =
-      notificationNavigator?.serviceWorker &&
-      'ready' in notificationNavigator.serviceWorker
-        ? await notificationNavigator.serviceWorker.ready
-        : null;
+    const container = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
+    if (container?.getRegistration) {
+      registration = await withTimeout(container.getRegistration(import.meta.env.BASE_URL), LOOKUP_LIMIT_MS);
+    }
+  } catch {
+    // Desktop browsers may still allow a page notification without a worker.
+  }
 
-    if (registration?.showNotification) {
-      await registration.showNotification(title, options);
+  // The tab may also have slept with the lookup in flight.
+  if (Date.now() - started >= LOOKUP_LIMIT_MS || getNotificationPermissionState() !== 'granted') return false;
+  try {
+    if (registration?.active && registration.showNotification) {
+      await withTimeout(registration.showNotification(title, options), 20_000);
       return true;
     }
 

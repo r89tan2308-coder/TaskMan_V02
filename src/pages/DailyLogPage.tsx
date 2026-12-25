@@ -6,6 +6,13 @@ import { listTasks } from '../services/tasksService';
 import { logTaskEvent } from '../services/taskEventService';
 import { showAppAlert } from '../components/AppDialog';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
+import {
+  getLatestTaskEventsByDay,
+  isDoneEvent,
+  isMissedEvent,
+  isUndoEvent,
+  parseEventTimestamp
+} from '../logic/taskEventHistory';
 
 const DAILY_LOG_COPY = {
   ru: {
@@ -17,6 +24,7 @@ const DAILY_LOG_COPY = {
     noTasks: 'Нет задач для логирования.',
     noEntries: 'Записей пока нет.',
     invalidDate: 'Укажите корректную дату и время события.',
+    saveFailed: 'Не удалось сохранить отметку. Проверьте, что задача ещё существует.',
     yesterday: 'Вчера',
     logBackdated: 'Записывать событие задним числом',
     now: 'Сейчас',
@@ -43,6 +51,7 @@ const DAILY_LOG_COPY = {
     noTasks: 'No tasks to log.',
     noEntries: 'No entries yet.',
     invalidDate: 'Enter a valid event date and time.',
+    saveFailed: 'Could not save the entry. Check that the task still exists.',
     logBackdated: 'Log event on a custom date',
     now: 'Now',
     customDateHint: 'Entries will count in analytics for the selected date.',
@@ -119,15 +128,6 @@ const formatDayHeading = (value: string, copy: DailyLogCopy) => {
   return label;
 };
 
-const isUndoEvent = (event: LedgerEvent) =>
-  event.note === 'TASK_UNDO' ||
-  event.note === 'undo' ||
-  event.meta?.eventType === 'TASK_UNDO';
-
-const isMissedEvent = (event: LedgerEvent) =>
-  event.note === 'TASK_MISSED' ||
-  event.meta?.eventType === 'TASK_MISSED';
-
 const formatXp = (value: number) => `${value > 0 ? '+' : ''}${value}`;
 
 type DailyLogItem = {
@@ -177,14 +177,14 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
 
   const history = useMemo<DailyLogDay[]>(() => {
     const byDate = new Map<string, Map<string, LedgerEvent>>();
-    for (const event of events) {
+    for (const event of getLatestTaskEventsByDay(events)) {
       if (event.kind !== 'task' || !event.taskId) continue;
-      const eventTime = Date.parse(event.createdAt);
+      const eventTime = parseEventTimestamp(event.createdAt);
       if (Number.isNaN(eventTime)) continue;
       const dateKey = toLocalDateKey(new Date(eventTime));
       const byTask = byDate.get(dateKey) ?? new Map<string, LedgerEvent>();
       const existing = byTask.get(event.taskId);
-      if (!existing || Date.parse(existing.createdAt) < eventTime) {
+      if (!existing || parseEventTimestamp(existing.createdAt) < eventTime) {
         byTask.set(event.taskId, event);
       }
       byDate.set(dateKey, byTask);
@@ -200,12 +200,12 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
         if (isUndoEvent(event)) continue;
         const status = isMissedEvent(event)
           ? 'missed'
-          : event.deltaXp > 0
+          : isDoneEvent(event)
             ? 'done'
             : null;
         if (!status) continue;
         const task = tasksById.get(taskId);
-        const eventTime = Date.parse(event.createdAt);
+        const eventTime = parseEventTimestamp(event.createdAt);
         totalXp += event.deltaXp;
         if (status === 'done') doneCount += 1;
         if (status === 'missed') missedCount += 1;
@@ -240,7 +240,7 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
   const resolveLogOccurredAt = () => {
     if (!useCustomLogDate) return Date.now();
     const parsed = parseLocalDateTime(customLogDateInput);
-    if (!parsed) return null;
+    if (!parsed || parsed.getTime() > Date.now()) return null;
     return parsed.getTime();
   };
 
@@ -254,6 +254,8 @@ export function DailyLogPage({ onBack }: { onBack: () => void }) {
     try {
       await logTaskEvent(task, missed ? 'TASK_MISSED' : 'TASK_DONE', occurredAt);
       await load();
+    } catch (error) {
+      await showAppAlert(error instanceof RangeError ? copy.invalidDate : copy.saveFailed);
     } finally {
       setLoggingTaskId(null);
     }

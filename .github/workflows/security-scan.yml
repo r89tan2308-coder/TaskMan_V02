@@ -28,6 +28,9 @@ jobs:
       - name: Scan current repository tree
         run: npm run security:scan
 
+      - name: Test secret detection and scan failure handling
+        run: npm run security:test
+
       - name: Scan reachable Git history
         run: npm run security:scan:history
 

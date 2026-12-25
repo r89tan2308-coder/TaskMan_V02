@@ -1,34 +1,31 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { showAppAlert, showAppConfirm } from '../components/AppDialog';
+import { focusSearchResult } from '../navigation';
 import { getAppMetaValue, setAppMetaValue } from '../db/repositories/appMetaRepo';
+import {
+  addNoteEntry,
+  deleteNoteEntry,
+  initializeNotes,
+  NotesConflictError,
+  reorderNoteEntries,
+  updateNoteEntry,
+  type NoteEntry
+} from '../db/repositories/notesRepo';
 import { Rarity } from '../entities/task/types';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
-
-type NoteEntry = {
-  id: string;
-  title: string;
-  summary: string;
-  body: string;
-  rarity: Rarity;
-  sortOrder?: number;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type NotesPayload = {
-  notes: NoteEntry[];
-};
+import { makeNoteId, noteDrafts, type NoteDraft, type NoteFields } from './noteDrafts';
+import { getLocalizedNoteDisplay, LEGACY_NOTES_BOOTSTRAP_SEEDS, NOTES_BOOTSTRAP_SEEDS, noteMatchesSeed } from './noteSeeds';
 
 type NoteSort = 'manual' | 'rarity' | 'createdAt';
 
-const NOTES_META_KEY = 'notes';
 const NOTES_SORT_META_KEY = 'notesSortMode';
-const NOTES_BOOTSTRAP_VERSION_META_KEY = 'notesBootstrapVersion';
 const NOTES_BOOTSTRAP_VERSION = 2;
 const NOTE_SORTS: NoteSort[] = ['manual', 'rarity', 'createdAt'];
 
 const NOTES_COPY = {
   ru: {
+    pageTitle: 'Заметки',
+    intro: 'Место для мыслей, идей и деталей.',
     sortButton: 'Сортировка',
     sortLabel: 'Сортировка',
     sortLabels: {
@@ -37,7 +34,8 @@ const NOTES_COPY = {
       createdAt: 'По времени создания'
     } satisfies Record<NoteSort, string>,
     addNote: '+ Новая заметка',
-    creating: 'Создание...',
+    resumeDraft: 'Продолжить черновик',
+    draftStorageWarning: 'Черновик может не сохраниться после закрытия вкладки. Сохраните заметку перед выходом.',
     loading: 'Загрузка...',
     empty: 'Пока нет заметок.',
     defaultSummary: 'Без описания',
@@ -62,19 +60,21 @@ const NOTES_COPY = {
     saving: 'Сохранение...',
     save: 'Сохранить',
     cancel: 'Отмена',
-    edit: 'Edit',
+    edit: 'Изменить',
     deleting: 'Удаление...',
     delete: 'Удалить',
     confirmDiscard: 'Сбросить изменения в текущей заметке?',
     titleRequired: 'Введите название заметки.',
     saveFailed: 'Не удалось сохранить заметку.',
-    createFailed: 'Не удалось создать заметку.',
+    conflict: 'Заметка изменена или удалена в другой вкладке. Откройте её заново перед изменением.',
     deleteUntitled: 'без названия',
     deleteConfirm: (title: string) => `Удалить заметку "${title}"?`,
     deleteFailed: 'Не удалось удалить заметку.',
     reorderFailed: 'Не удалось изменить порядок заметок.'
   },
   en: {
+    pageTitle: 'Notes',
+    intro: 'A place for thoughts, ideas, and details.',
     sortButton: 'Sort',
     sortLabel: 'Sort Order',
     sortLabels: {
@@ -83,7 +83,8 @@ const NOTES_COPY = {
       createdAt: 'By creation time'
     } satisfies Record<NoteSort, string>,
     addNote: '+ New Note',
-    creating: 'Creating...',
+    resumeDraft: 'Resume draft',
+    draftStorageWarning: 'This draft may be lost when the tab closes. Save the note before leaving.',
     loading: 'Loading...',
     empty: 'No notes yet.',
     defaultSummary: 'No description',
@@ -114,43 +115,13 @@ const NOTES_COPY = {
     confirmDiscard: 'Discard changes in the current note?',
     titleRequired: 'Enter a note title.',
     saveFailed: 'Could not save the note.',
-    createFailed: 'Could not create the note.',
+    conflict: 'The note changed or was removed in another tab. Reopen it before making changes.',
     deleteUntitled: 'untitled',
     deleteConfirm: (title: string) => `Delete note "${title}"?`,
     deleteFailed: 'Could not delete the note.',
     reorderFailed: 'Could not reorder notes.'
   }
 } satisfies Record<AppLocale, unknown>;
-
-const LEGACY_NOTES_BOOTSTRAP_SEEDS: Array<Pick<NoteEntry, 'title' | 'summary' | 'body' | 'rarity'>> = [
-  {
-    title: 'Inbox идей по приложению',
-    summary: 'Собрать в одном месте открытые идеи и проблемы по приложению.',
-    body:
-      'Собрать в одном месте открытые идеи и проблемы по приложению.\n\nОдин входящий список без реализации, чтобы потом спокойно разобрать и раскидать по bucket.',
-    rarity: 'rare'
-  }
-];
-
-const NOTES_BOOTSTRAP_SEEDS: Array<Pick<NoteEntry, 'title' | 'summary' | 'body' | 'rarity'>> = [
-  {
-    title: 'Inbox идей по приложению',
-    summary: 'Текущий список продуктовых идей и ближайших улучшений TaskMan.',
-    body:
-      'Что уже имеет смысл держать в фокусе по приложению:\n\n- Inbox идей: один входящий список идей и проблем по приложению, без немедленной реализации, чтобы потом спокойно разбирать и раскладывать по bucket.\n- Today как execution-first экран: Overdue выше Today, очереди Today / Inbox / Next / Backlog внутри одного экрана, компактный Next preview и вторичная contextual pane на широких экранах.\n- Автологика задач: daily и due today автоматически всплывают в Today; recurring weekly / monthly / yearly тоже поднимаются в Today в день текущего дедлайна; bucket остается home queue и не переписывается автоматически.\n- Next layer: позже можно добавить автоподнятие задач с близким дедлайном в Next как временный слой поверх bucket.\n- Карточки задач: сохранять компактные action buttons, не перегружать карточку CTA и продолжать улучшать wide-grid раскладку.\n- История выполнения: держать под рукой блок Сделано ранее и удобную отмену прошлых выполнений без возврата к длинной простыне completed-задач.\n- Streak: ежедневный стрик уже логичен для daily-задач; следующим шагом можно продумать weekly streak и правила его расчета.\n- Theme polish: handwritten theme нужно держать консистентной для popup/menu/modal и не плодить дублирующиеся override в разных CSS-слоях.\n- Notes как product inbox: использовать Notes как место для продуктовых идей, а позже можно подумать о связке заметок с задачами или проектами.',
-    rarity: 'rare'
-  }
-];
-
-const NOTES_BOOTSTRAP_SEEDS_EN: Array<Pick<NoteEntry, 'title' | 'summary' | 'body' | 'rarity'>> = [
-  {
-    title: 'App ideas inbox',
-    summary: 'Current product ideas and near-term TaskMan improvements.',
-    body:
-      'Items worth keeping in focus:\n\n- Product idea inbox: one backlog for app ideas and problems before turning them into tasks.\n- Today as an execution-first screen: overdue tasks above today, Today / Inbox / Next / Backlog queues in one place, compact Next preview, and a secondary context pane on wide screens.\n- Task automation: daily and due-today tasks surface in Today automatically; recurring weekly / monthly / yearly tasks surface on their current due date while the bucket remains the home queue.\n- Next layer: later, tasks with close deadlines can temporarily surface in Next without changing their bucket.\n- Task cards: keep compact actions and continue improving the wide layout.\n- Completion history: keep earlier done items and undo actions easy to reach without a long completed-task feed.\n- Streaks: daily streaks make sense for daily tasks; weekly streak rules can come later.\n- Theme polish: keep the handwritten theme consistent across popups, menus, and modals.\n- Notes as product inbox: use Notes for product ideas, with possible links to tasks or projects later.',
-    rarity: 'rare'
-  }
-];
 
 const RARITY_STYLES: Record<Rarity, { border: string; text: string; accent: string }> = {
   common: { border: 'border-l-slate-400', text: 'tm-rarity-text', accent: 'tm-rarity-common' },
@@ -166,85 +137,23 @@ const RARITY_SORT_ORDER: Record<Rarity, number> = {
   legendary: 3
 };
 
-const generateId = (): string => {
-  const uuid = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : undefined;
-  if (uuid) return uuid;
-  const rand = Math.random().toString(16).slice(2);
-  const time = Date.now().toString(16);
-  return `${time}-${rand}-${Math.random().toString(16).slice(2, 10)}`;
-};
-
-const normalizeRarity = (value?: string): Rarity => {
-  if (value === 'rare' || value === 'epic' || value === 'legendary') return value;
-  return 'common';
-};
-
 const normalizeSortMode = (value?: string): NoteSort | undefined => {
   if (value === 'manual' || value === 'rarity' || value === 'createdAt') return value;
   return undefined;
 };
 
-const normalizeNotes = (value?: NotesPayload | NoteEntry[]) => {
-  const list = !value ? [] : Array.isArray(value) ? value : value.notes;
-  if (!Array.isArray(list)) return [];
-  return list.map((note) => {
-    const createdAt =
-      typeof note.createdAt === 'string' && note.createdAt
-        ? note.createdAt
-        : new Date().toISOString();
-    const updatedAt =
-      typeof note.updatedAt === 'string' && note.updatedAt ? note.updatedAt : createdAt;
-    return {
-      ...note,
-      title: typeof note.title === 'string' ? note.title : '',
-      summary: typeof note.summary === 'string' ? note.summary : '',
-      body: typeof note.body === 'string' ? note.body : '',
-      rarity: normalizeRarity(note.rarity),
-      createdAt,
-      updatedAt,
-      sortOrder:
-        typeof note.sortOrder === 'number' ? note.sortOrder : Date.parse(createdAt) || 0
-    };
-  });
-};
-
-const noteMatchesSeed = (
-  note: Pick<NoteEntry, 'title' | 'body'>,
-  seed: Pick<NoteEntry, 'title' | 'body'>
-) =>
-  note.title.trim() === seed.title.trim() && note.body.trim() === seed.body.trim();
-
-const getLocalizedNoteDisplay = (note: NoteEntry, locale: AppLocale): NoteEntry => {
-  if (locale === 'ru') return note;
-  const seedIndex = NOTES_BOOTSTRAP_SEEDS.findIndex((seed) => noteMatchesSeed(note, seed));
-  if (seedIndex >= 0) {
-    return { ...note, ...NOTES_BOOTSTRAP_SEEDS_EN[seedIndex] };
-  }
-  const legacySeedIndex = LEGACY_NOTES_BOOTSTRAP_SEEDS.findIndex((seed) =>
-    noteMatchesSeed(note, seed)
-  );
-  if (legacySeedIndex >= 0) {
-    return { ...note, ...NOTES_BOOTSTRAP_SEEDS_EN[legacySeedIndex] };
-  }
-  return note;
-};
-
-export function NotesPage() {
+export function NotesPage({ studio = false, targetId }: { studio?: boolean; targetId?: string }) {
   const { locale } = useLocale();
   const copy = NOTES_COPY[locale];
   const [notes, setNotes] = useState<NoteEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftTitle, setDraftTitle] = useState('');
-  const [draftSummary, setDraftSummary] = useState('');
-  const [draftBody, setDraftBody] = useState('');
-  const [draftRarity, setDraftRarity] = useState<Rarity>('common');
+  const [draft, setDraft] = useState(() => noteDrafts.active);
+  const [expandedId, setExpandedId] = useState<string | null>(() => targetId ?? noteDrafts.active?.original.id ?? null);
+  const editingId = draft?.original.id;
+  const [recoverable, setRecoverable] = useState(() => noteDrafts.recoverable());
+  const [draftStorageWarning, setDraftStorageWarning] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [sortMode, setSortMode] = useState<NoteSort>('manual');
   const [sortLoaded, setSortLoaded] = useState(false);
@@ -254,18 +163,9 @@ export function NotesPage() {
 
   const load = async () => {
     setLoading(true);
-    const [storedNotes, storedSort, storedBootstrapVersion] = await Promise.all([
-      getAppMetaValue<NotesPayload | NoteEntry[]>(NOTES_META_KEY),
-      getAppMetaValue<string>(NOTES_SORT_META_KEY),
-      getAppMetaValue<number>(NOTES_BOOTSTRAP_VERSION_META_KEY)
-    ]);
-    let normalizedNotes = normalizeNotes(storedNotes);
-    const bootstrapVersion =
-      typeof storedBootstrapVersion === 'number' && Number.isFinite(storedBootstrapVersion)
-        ? storedBootstrapVersion
-        : 0;
-    if (bootstrapVersion < NOTES_BOOTSTRAP_VERSION) {
-      let changed = false;
+    const [normalizedNotes, storedSort] = await Promise.all([
+      initializeNotes(NOTES_BOOTSTRAP_VERSION, (storedNotes) => {
+      let normalizedNotes = storedNotes;
       const baseSortOrder = Date.now();
       const now = new Date().toISOString();
       NOTES_BOOTSTRAP_SEEDS.forEach((seed, index) => {
@@ -287,12 +187,11 @@ export function NotesPage() {
                 }
               : note
           );
-          changed = true;
           return;
         }
         normalizedNotes = [
           {
-            id: generateId(),
+            id: makeNoteId(),
             title: seed.title,
             summary: seed.summary,
             body: seed.body,
@@ -303,13 +202,11 @@ export function NotesPage() {
           },
           ...normalizedNotes
         ];
-        changed = true;
       });
-      await setAppMetaValue(NOTES_BOOTSTRAP_VERSION_META_KEY, NOTES_BOOTSTRAP_VERSION);
-      if (changed) {
-        await setAppMetaValue(NOTES_META_KEY, { notes: normalizedNotes });
-      }
-    }
+      return normalizedNotes;
+      }),
+      getAppMetaValue<string>(NOTES_SORT_META_KEY)
+    ]);
     setNotes(normalizedNotes);
     const normalizedSort = normalizeSortMode(storedSort);
     if (normalizedSort) setSortMode(normalizedSort);
@@ -345,11 +242,6 @@ export function NotesPage() {
     setAppMetaValue(NOTES_SORT_META_KEY, sortMode);
   }, [sortLoaded, sortMode]);
 
-  const persistNotes = async (nextNotes: NoteEntry[]) => {
-    setNotes(nextNotes);
-    await setAppMetaValue(NOTES_META_KEY, { notes: nextNotes });
-  };
-
   const sortedNotes = useMemo(() => {
     const getManualSortValue = (note: NoteEntry) =>
       typeof note.sortOrder === 'number'
@@ -373,15 +265,24 @@ export function NotesPage() {
   }, [notes, sortMode]);
 
   const resetDraft = () => {
-    setEditingId(null);
-    setDraftTitle('');
-    setDraftSummary('');
-    setDraftBody('');
-    setDraftRarity('common');
+    if (draft) noteDrafts.discard(draft);
+    setDraft(null);
+    setDraftStorageWarning(false);
+    setRecoverable(noteDrafts.recoverable());
+  };
+
+  const remember = (next: NoteDraft) => {
+    const saved = noteDrafts.remember(next);
+    setDraft(saved.draft);
+    setDraftStorageWarning(!saved.durable);
+  };
+
+  const changeDraft = (patch: Partial<NoteFields>) => {
+    if (draft) remember({ ...draft, fields: { ...draft.fields, ...patch } });
   };
 
   const toggleExpanded = async (noteId: string) => {
-    if (editingId === noteId) return;
+    if (editingId === noteId || savingId) return;
     if (editingId && editingId !== noteId) {
       const confirmed = await showAppConfirm(copy.confirmDiscard);
       if (!confirmed) return;
@@ -390,77 +291,52 @@ export function NotesPage() {
     setExpandedId((prev) => (prev === noteId ? null : noteId));
   };
 
-  const startEdit = async (note: NoteEntry) => {
+  const startEdit = async (note: NoteEntry, isNew = false) => {
+    if (savingId) return;
     if (editingId && editingId !== note.id) {
       const confirmed = await showAppConfirm(copy.confirmDiscard);
       if (!confirmed) return;
+      resetDraft();
     }
-    const displayNote = getLocalizedNoteDisplay(note, locale);
-    setEditingId(note.id);
-    setDraftTitle(displayNote.title ?? '');
-    setDraftSummary(displayNote.summary ?? '');
-    setDraftBody(displayNote.body ?? '');
-    setDraftRarity(displayNote.rarity ?? 'common');
+    const { title, summary, body, rarity } = getLocalizedNoteDisplay(note, locale);
+    setDraft({ key: makeNoteId(), original: note, isNew, fields: { title, summary, body, rarity } });
     setExpandedId(note.id);
   };
 
-  const cancelEdit = () => {
-    resetDraft();
-  };
-
-  const saveEdit = async (note: NoteEntry) => {
-    if (savingId) return;
-    const title = draftTitle.trim();
+  const saveEdit = async () => {
+    if (!draft || savingId) return;
+    const { original, fields } = draft;
+    const title = fields.title.trim();
     if (!title) {
       await showAppAlert(copy.titleRequired);
       return;
     }
-    const summary = draftSummary.trim();
-    const body = draftBody.trim();
     const updated: NoteEntry = {
-      ...note,
+      ...original,
       title,
-      summary,
-      body,
-      rarity: draftRarity,
+      summary: fields.summary.trim(),
+      body: fields.body.trim(),
+      rarity: fields.rarity,
       updatedAt: new Date().toISOString()
     };
-    const nextNotes = notes.map((item) => (item.id === note.id ? updated : item));
-    setSavingId(note.id);
+    setSavingId(original.id);
     try {
-      await persistNotes(nextNotes);
+      setNotes(await (draft.isNew ? addNoteEntry(updated) : updateNoteEntry(original, updated)));
       resetDraft();
     } catch (error) {
-      await showAppAlert(copy.saveFailed);
+      await showAppAlert(error instanceof NotesConflictError ? copy.conflict : copy.saveFailed);
       await load();
     } finally {
       setSavingId(null);
     }
   };
 
-  const addNote = async () => {
-    if (adding) return;
-    setAdding(true);
-    try {
-      const now = new Date().toISOString();
-      const note: NoteEntry = {
-        id: generateId(),
-        title: '',
-        summary: '',
-        body: '',
-        rarity: 'common',
-        sortOrder: Date.now(),
-        createdAt: now,
-        updatedAt: now
-      };
-      const nextNotes = [note, ...notes];
-      await persistNotes(nextNotes);
-      await startEdit(note);
-    } catch (error) {
-      await showAppAlert(copy.createFailed);
-    } finally {
-      setAdding(false);
-    }
+  const addNote = () => {
+    const now = new Date().toISOString();
+    void startEdit({
+      id: makeNoteId(), title: '', summary: '', body: '', rarity: 'common',
+      sortOrder: Date.now(), createdAt: now, updatedAt: now
+    }, true);
   };
 
   const deleteNote = async (note: NoteEntry) => {
@@ -475,19 +351,21 @@ export function NotesPage() {
     if (!confirmed) return;
     setDeletingId(note.id);
     try {
-      const nextNotes = notes.filter((item) => item.id !== note.id);
-      await persistNotes(nextNotes);
+      setNotes(await deleteNoteEntry(note));
       if (expandedId === note.id) setExpandedId(null);
       if (editingId === note.id) resetDraft();
     } catch (error) {
-      await showAppAlert(copy.deleteFailed);
+      await showAppAlert(error instanceof NotesConflictError ? copy.conflict : copy.deleteFailed);
       await load();
     } finally {
       setDeletingId(null);
     }
   };
 
-  const canReorder = sortedNotes.length > 1 && sortMode === 'manual';
+  // Keep a new draft, or one for a note removed in another tab, visible until the editor closes.
+  const visibleNotes = draft && !sortedNotes.some((note) => note.id === editingId)
+    ? [draft.original, ...sortedNotes] : sortedNotes;
+  const canReorder = !draft && sortedNotes.length > 1 && sortMode === 'manual';
 
   const reorderNotes = async (sourceId: string, targetId: string) => {
     const sourceIndex = sortedNotes.findIndex((note) => note.id === sourceId);
@@ -509,9 +387,9 @@ export function NotesPage() {
     setDragOverNoteId(null);
 
     try {
-      await persistNotes(reorderedWithSort);
+      setNotes(await reorderNoteEntries(sortedNotes, reorderedWithSort));
     } catch (error) {
-      await showAppAlert(copy.reorderFailed);
+      await showAppAlert(error instanceof NotesConflictError ? copy.conflict : copy.reorderFailed);
       await load();
     }
   };
@@ -547,12 +425,15 @@ export function NotesPage() {
   };
 
   return (
-    <div className="min-h-screen">
+    <div className="tm-notes-page tm-studio-native-page min-h-screen">
       <div className="max-w-5xl mx-auto px-2 sm:px-4 py-8">
         <div className="tm-frame tm-reveal space-y-4 p-3 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="sr-only">Notes</h1>
-            <div className="flex items-center gap-2">
+          <div className="tm-studio-page-header flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className={studio ? 'tm-title tm-studio-page-title' : 'sr-only'}>{copy.pageTitle}</h1>
+              {studio && <p className="tm-studio-page-intro">{copy.intro}</p>}
+            </div>
+            <div className="tm-notes-actions flex items-center gap-2">
               <div className="relative" ref={sortMenuRef}>
                 <button
                   onClick={() => setSortOpen((prev) => !prev)}
@@ -563,7 +444,7 @@ export function NotesPage() {
                   {copy.sortButton}
                 </button>
                 {sortOpen ? (
-                  <div className="absolute right-0 top-full mt-2 tm-panel p-3 z-20 w-64 space-y-2">
+                  <div className="tm-notes-sort-menu absolute right-0 top-full mt-2 tm-panel p-3 z-20 w-64 space-y-2">
                     <label htmlFor="notes-sort" className="text-xs tm-label">
                       {copy.sortLabel}
                     </label>
@@ -585,23 +466,38 @@ export function NotesPage() {
               <button
                 onClick={addNote}
                 className="tm-button tm-button-primary"
-                disabled={adding}
+                disabled={loading || Boolean(savingId)}
               >
-                {adding ? copy.creating : copy.addNote}
+                {copy.addNote}
               </button>
             </div>
           </div>
 
+          {!draft && recoverable.map((entry) => (
+            <button key={entry.key} type="button" className="tm-button tm-button-ghost"
+              onClick={() => {
+                const latest = noteDrafts.recoverable().find((candidate) => candidate.key === entry.key);
+                if (latest) {
+                  remember(latest);
+                  setExpandedId(latest.original.id);
+                } else {
+                  setRecoverable(noteDrafts.recoverable());
+                }
+              }}>
+              {copy.resumeDraft} · {entry.fields.title || copy.untitled}
+            </button>
+          ))}
+          {draftStorageWarning && <p role="status">{copy.draftStorageWarning}</p>}
           {loading ? (
             <p className="text-amber-200/80">{copy.loading}</p>
-          ) : sortedNotes.length === 0 ? (
+          ) : visibleNotes.length === 0 ? (
             <p className="text-amber-200/80">{copy.empty}</p>
           ) : (
             <div className="space-y-3">
-              {sortedNotes.map((note) => {
+              {visibleNotes.map((note) => {
                 const displayNote = getLocalizedNoteDisplay(note, locale);
-                const isExpanded = expandedId === note.id;
                 const isEditing = editingId === note.id;
+                const isExpanded = expandedId === note.id || isEditing;
                 const isSaving = savingId === note.id;
                 const isDeleting = deletingId === note.id;
                 const summaryText = displayNote.summary?.trim() || copy.defaultSummary;
@@ -617,7 +513,7 @@ export function NotesPage() {
                 return (
                   <div
                     key={note.id}
-                    className={`tm-card ${rarityStyle.accent} border-l-4 ${rarityStyle.border} px-4 py-3 flex flex-col gap-3 ${
+                    className={`tm-card tm-note-card ${rarityStyle.accent} border-l-4 ${rarityStyle.border} px-4 py-3 flex flex-col gap-3 ${
                       dragging ? 'tm-dragging' : ''
                     } ${dragOver ? 'tm-drag-over' : ''}`}
                     onDragOver={(event) => handleDragOver(event, note.id)}
@@ -625,6 +521,7 @@ export function NotesPage() {
                   >
                     <div className="flex items-start gap-3">
                       <div
+                        ref={note.id === targetId ? focusSearchResult : undefined}
                         className={`tm-drag-handle tm-note-summary-trigger min-w-0 flex-1 ${
                           dragEnabled ? '' : 'tm-drag-disabled'
                         }`}
@@ -663,15 +560,16 @@ export function NotesPage() {
                       className={`tm-note-body ${isExpanded ? 'tm-note-body-open' : ''}`}
                     >
                       <div className="tm-note-body-inner pt-3 space-y-3">
-                        {isEditing ? (
+                        {isEditing && draft ? (
                           <div className="space-y-3">
                             <div>
                               <label className="block text-xs tm-label mb-1">
                                 {copy.title}
                               </label>
                               <input
-                                value={draftTitle}
-                                onChange={(event) => setDraftTitle(event.target.value)}
+                                value={draft.fields.title}
+                                disabled={isSaving}
+                                onChange={(event) => changeDraft({ title: event.target.value })}
                                 className="tm-input"
                                 placeholder={copy.titlePlaceholder}
                               />
@@ -681,8 +579,9 @@ export function NotesPage() {
                                 {copy.summary}
                               </label>
                               <input
-                                value={draftSummary}
-                                onChange={(event) => setDraftSummary(event.target.value)}
+                                value={draft.fields.summary}
+                                disabled={isSaving}
+                                onChange={(event) => changeDraft({ summary: event.target.value })}
                                 className="tm-input"
                                 placeholder={copy.summaryPlaceholder}
                               />
@@ -692,10 +591,9 @@ export function NotesPage() {
                                 {copy.rarity}
                               </label>
                               <select
-                                value={draftRarity}
-                                onChange={(event) =>
-                                  setDraftRarity(event.target.value as Rarity)
-                                }
+                                value={draft.fields.rarity}
+                                disabled={isSaving}
+                                onChange={(event) => changeDraft({ rarity: event.target.value as Rarity })}
                                 className="tm-select"
                               >
                                 <option value="common">{copy.rarityLabels.common}</option>
@@ -707,8 +605,9 @@ export function NotesPage() {
                             <div>
                               <label className="block text-xs tm-label mb-1">{copy.text}</label>
                               <textarea
-                                value={draftBody}
-                                onChange={(event) => setDraftBody(event.target.value)}
+                                value={draft.fields.body}
+                                disabled={isSaving}
+                                onChange={(event) => changeDraft({ body: event.target.value })}
                                 className="tm-input min-h-[120px]"
                                 rows={6}
                                 placeholder={copy.textPlaceholder}
@@ -722,14 +621,14 @@ export function NotesPage() {
                           {isEditing ? (
                             <>
                               <button
-                                onClick={() => saveEdit(note)}
+                                onClick={saveEdit}
                                 disabled={isSaving}
                                 className="tm-button tm-button-primary"
                               >
                                 {isSaving ? copy.saving : copy.save}
                               </button>
                               <button
-                                onClick={cancelEdit}
+                                onClick={resetDraft}
                                 disabled={isSaving}
                                 className="tm-button tm-button-ghost"
                               >

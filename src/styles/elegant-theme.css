@@ -20,16 +20,6 @@ html.tm-font-scale-elegant[data-tm-elegant-scale='120'] {
   font-size: 19.2px;
 }
 
-/* Elegant-only elements stay out of every established theme. */
-.tm-elegant-today-hero,
-.tm-elegant-today-context,
-.tm-elegant-day-card-label,
-.tm-elegant-dial-track,
-.tm-elegant-dial-glow,
-.tm-elegant-dial-sparks {
-  display: none;
-}
-
 /* -------------------------------------------------------------------------- */
 /* Foundation                                                                  */
 /* -------------------------------------------------------------------------- */
@@ -4084,11 +4074,6 @@ html.tm-font-scale-elegant[data-tm-elegant-scale='120'] {
   }
 }
 
-/* Target-app compatibility: keep legacy Today summaries for other themes. */
-.tm-elegant-day-progress-only {
-  display: none;
-}
-
 .tm-app.tm-theme-elegant .tm-elegant-day-progress-only {
   display: block;
 }
@@ -4137,26 +4122,6 @@ html.tm-font-scale-elegant[data-tm-elegant-scale='120'] {
 
 .tm-app.tm-theme-elegant .tm-today-search-input {
   padding-left: 2.25rem;
-}
-
-/* Keep Elegant-only structures isolated while preserving every established theme. */
-.tm-themed-portal-root {
-  display: contents;
-}
-
-.tm-app:not(.tm-theme-elegant) .tm-elegant-reward-only,
-.tm-app:not(.tm-theme-elegant) .tm-elegant-reward-footer,
-.tm-app:not(.tm-theme-elegant) .tm-elegant-analytics-only {
-  display: none;
-}
-
-.tm-app:not(.tm-theme-elegant) .tm-today-reward-progress {
-  display: contents;
-}
-
-.tm-app:not(.tm-theme-elegant) .tm-analytics-ranking-table.tm-analytics-top-list {
-  display: grid;
-  gap: 0.5rem;
 }
 
 .tm-app.tm-theme-elegant .tm-legacy-reward-only {

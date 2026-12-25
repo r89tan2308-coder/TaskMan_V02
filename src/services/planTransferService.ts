@@ -11,7 +11,7 @@ import { buildTaskStatusById } from '../logic/taskStatus';
 import { xpForTask } from '../logic/xp';
 import { listEvents } from '../db/repositories/ledgerRepo';
 import { createProject, listProjects } from './projectsService';
-import { createTask, listTasks } from './tasksService';
+import { createTaskWithResult, listTasks } from './tasksService';
 
 const ALLOWED_BUCKETS: TaskBucket[] = ['today', 'next', 'backlog', 'inbox'];
 const ALLOWED_PERIODICITIES: Periodicity[] = ['daily', 'weekly', 'one-time', 'monthly', 'yearly'];
@@ -128,7 +128,7 @@ export const parsePlanDateToDeadline = (dueDate: string | null) => {
 const getTaskValue = (task: Task) => xpForTask(task);
 
 const buildProjectSignature = (title: string, description?: string | null) =>
-  `${normalizeText(title)}|${normalizeText(description)}`;
+  JSON.stringify([normalizeText(title), normalizeText(description)]);
 
 const buildTaskSignature = ({
   title,
@@ -151,7 +151,7 @@ const buildTaskSignature = ({
   rarity: Rarity;
   value: number;
 }) =>
-  [
+  JSON.stringify([
     normalizeText(title),
     projectId ?? '',
     bucket,
@@ -161,7 +161,7 @@ const buildTaskSignature = ({
     normalizeText(completionReward),
     rarity,
     Math.trunc(value)
-  ].join('|');
+  ]);
 
 type PlanImportRuntimeContext = {
   existingProjectIds: Set<string>;
@@ -233,12 +233,12 @@ export async function buildPlanExportPayload(): Promise<PlanExportPayload> {
   );
 
   const activeProjects = projects
-    .filter((project) => project.status === 'active' || project.status === 'paused')
+    .filter((project) => project.status === 'active' || project.status === 'paused' || referencedProjectIds.has(project.id))
     .map((project) => ({
       id: project.id,
       title: project.title,
       description: project.description,
-      status: project.status as 'active' | 'paused'
+      status: project.status
     }))
     .sort((left, right) => left.title.localeCompare(right.title, 'ru-RU'));
 
@@ -415,21 +415,9 @@ export async function preparePlanImportPreview(payload: unknown): Promise<PlanIm
       }
     }
 
-    const duplicateProjectId =
-      projectMode === 'create' && projectClientId ? `__new-project:${projectClientId}` : projectId;
-    const exactDuplicate = runtime.openTaskSignatureSet.has(
-      buildTaskSignature({
-        title: task.title,
-        projectId: duplicateProjectId ?? null,
-        bucket: task.bucket,
-        dueDate: task.dueDate,
-        periodicity: task.periodicity,
-        note: task.note ?? null,
-        completionReward: task.completionReward ?? null,
-        rarity: task.rarity,
-        value: task.value
-      })
-    );
+    // A new project cannot have existing tasks. Its real ID is resolved during import.
+    const exactDuplicate = projectMode !== 'create' &&
+      runtime.openTaskSignatureSet.has(buildTaskSignature({ ...task, projectId }));
 
     return {
       id: `task:${index}`,
@@ -521,24 +509,14 @@ const applyValidatedPlanImportPayload = async (
       }
     }
 
-    const signature = buildTaskSignature({
-      title: task.title,
-      projectId: resolvedProjectId ?? null,
-      bucket: task.bucket,
-      dueDate: task.dueDate,
-      periodicity: task.periodicity,
-      note: task.note ?? null,
-      completionReward: task.completionReward ?? null,
-      rarity: task.rarity,
-      value: task.value
-    });
+    const signature = buildTaskSignature({ ...task, projectId: resolvedProjectId });
 
     if (openTaskSignatureSet.has(signature)) {
       skippedTasks += 1;
       continue;
     }
 
-    await createTask({
+    const result = await createTaskWithResult({
       title: task.title,
       projectId: resolvedProjectId,
       bucket: task.bucket,
@@ -551,7 +529,8 @@ const applyValidatedPlanImportPayload = async (
     });
 
     openTaskSignatureSet.add(signature);
-    createdTasks += 1;
+    if (result.created) createdTasks += 1;
+    else skippedTasks += 1;
   }
 
   return {

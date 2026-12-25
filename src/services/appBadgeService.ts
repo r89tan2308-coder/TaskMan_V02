@@ -1,6 +1,4 @@
-import { listEvents } from '../db/repositories/ledgerRepo';
-import { listTasks } from '../db/repositories/tasksRepo';
-import { getTaskReturnCounts } from '../logic/taskReturnCounts';
+import { readTaskReturnCounts } from './taskReturnService';
 
 type BadgeNavigator = Navigator & {
   clearAppBadge?: () => Promise<void>;
@@ -34,8 +32,7 @@ export const applyAppBadgeCount = async (
 export const refreshAppBadge = async () => {
   if (!isAppBadgeSupported()) return;
   try {
-    const [tasks, events] = await Promise.all([listTasks(), listEvents()]);
-    const { badgeCount } = getTaskReturnCounts(tasks, events);
+    const { badgeCount } = await readTaskReturnCounts(new Date());
     await applyAppBadgeCount(badgeCount);
   } catch {
     // Ignore storage/runtime errors: the UI remains the source of truth.

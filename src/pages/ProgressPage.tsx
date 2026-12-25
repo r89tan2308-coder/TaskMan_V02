@@ -1,9 +1,13 @@
-import { AnalyticsPage } from './AnalyticsPage';
-import { ShopPage } from './ShopPage';
-import { SkillsPage } from './SkillsPage';
+import { Suspense } from 'react';
+import { deferredPage, PageLoading } from '../components/deferredPage';
+import type { SearchTarget } from '../navigation';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
 
 export type ProgressTab = 'skills' | 'shop' | 'analytics';
+
+const AnalyticsPage = deferredPage(async () => (await import('./AnalyticsPage')).AnalyticsPage);
+const ShopPage = deferredPage(async () => (await import('./ShopPage')).ShopPage);
+const SkillsPage = deferredPage(async () => (await import('./SkillsPage')).SkillsPage);
 
 const PROGRESS_COPY = {
   ru: {
@@ -30,21 +34,25 @@ const PROGRESS_COPY = {
 
 export function ProgressPage({
   tab,
-  onTabChange
+  target,
+  onTabChange,
+  studio = false
 }: {
   tab: ProgressTab;
+  target?: SearchTarget;
   onTabChange: (tab: ProgressTab) => void;
+  studio?: boolean;
 }) {
   const { locale } = useLocale();
   const copy = PROGRESS_COPY[locale];
   const tabLabels = copy.tabs;
 
   return (
-    <>
+    <div className="tm-progress-page tm-studio-native-page">
       <div className="max-w-5xl mx-auto px-2 sm:px-4 pt-4 pb-0">
         <section className="tm-panel-soft tm-surface-elevated tm-progress-subnav">
           <div className="tm-progress-subnav-copy">
-            <h1 className="sr-only">{copy.title}</h1>
+            <h1 className={studio ? 'tm-title tm-studio-page-title' : 'sr-only'}>{copy.title}</h1>
             <p className="text-xs text-amber-200/70">
               {copy.intro}
             </p>
@@ -74,10 +82,12 @@ export function ProgressPage({
       </div>
 
       <div role="tabpanel" aria-label={tabLabels[tab]}>
-        {tab === 'skills' ? <SkillsPage /> : null}
-        {tab === 'shop' ? <ShopPage /> : null}
-        {tab === 'analytics' ? <AnalyticsPage /> : null}
+        <Suspense fallback={<PageLoading />}>
+          {tab === 'skills' ? <SkillsPage key={target && `${target.kind}:${target.id}`} target={target} /> : null}
+          {tab === 'shop' ? <ShopPage /> : null}
+          {tab === 'analytics' ? <AnalyticsPage /> : null}
+        </Suspense>
       </div>
-    </>
+    </div>
   );
 }

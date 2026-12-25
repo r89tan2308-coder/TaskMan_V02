@@ -5,6 +5,7 @@ import { DailyLogEntry } from '../entities/dailyLog/types';
 import { LedgerEvent } from '../entities/ledger/types';
 import { Project } from '../entities/project/types';
 import { suggestTaskBucket } from '../entities/task/buckets';
+import type { BackupState, SnapshotRecord } from '../entities/app/localBackup';
 
 export interface AppMetaRecord {
   key: string;
@@ -19,6 +20,8 @@ export class TaskmanDB extends Dexie {
   dailyLogs!: Table<DailyLogEntry, string>;
   ledgerEvents!: Table<LedgerEvent, string>;
   appMeta!: Table<AppMetaRecord, string>;
+  localSnapshots!: Table<SnapshotRecord, string>;
+  backupState!: Table<BackupState, string>;
 
   constructor() {
     super('taskman');
@@ -51,5 +54,7 @@ export class TaskmanDB extends Dexie {
       ledgerEvents: 'id, kind, taskId, rewardId, createdAt',
       appMeta: 'key'
     });
+    // Local recovery data must survive replacement of the six portable stores.
+    this.version(4).stores({ localSnapshots: 'id', backupState: 'key' });
   }
 }

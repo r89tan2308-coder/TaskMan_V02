@@ -1,0 +1,88 @@
+.tm-weekly-review {
+  display: grid;
+  gap: .7rem;
+  min-width: 0;
+  padding: clamp(.75rem, 2vw, 1.25rem);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.tm-weekly-heading,
+.tm-weekly-metrics dd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.tm-weekly-heading { justify-content: space-between; }
+.tm-weekly-navigation {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
+  gap: .25rem;
+  max-width: 100%;
+}
+.tm-weekly-navigation .tm-button { min-height: 2.75rem; padding-inline: .5rem; white-space: normal; }
+.tm-weekly-navigation .tm-button[aria-label] { font: 1.65rem/1 system-ui; }
+.tm-weekly-navigation .tm-button:disabled { cursor: default; opacity: .6; }
+
+.tm-weekly-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .75rem;
+}
+.tm-weekly-metrics > div {
+  padding: .55rem .7rem;
+  border-radius: .6rem;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.tm-weekly-metrics dt { font-size: .825rem; }
+.tm-weekly-metrics dd { gap: .15rem .55rem; }
+.tm-weekly-metrics strong { font-size: 1.45rem; line-height: 1.4; }
+.tm-weekly-difference { font-size: .875rem; opacity: .85; }
+
+.tm-weekly-review summary {
+  cursor: pointer;
+  min-height: 2.75rem;
+  padding-block: .7rem;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.tm-weekly-review table { width: 100%; text-align: right; font-size: .875rem; }
+.tm-weekly-review :is(th, td) {
+  padding: .4rem .25rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+.tm-weekly-review th:first-child { text-align: left; }
+.tm-weekly-review tbody th { font-weight: 500; }
+
+.tm-weekly-plan {
+  display: grid;
+  gap: .6rem;
+  padding-top: .75rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+.tm-weekly-plan ul { max-height: 10rem; overflow-y: auto; }
+.tm-weekly-plan li {
+  display: flex;
+  align-items: baseline;
+  gap: .75rem;
+  padding: .25rem 0;
+  font-size: .875rem;
+}
+.tm-weekly-plan time { flex: none; opacity: .8; font-size: .75rem; }
+.tm-weekly-plan .tm-button {
+  justify-self: start;
+  min-height: 2.75rem;
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+}
+
+@media (max-width: 640px) {
+  .tm-weekly-navigation { width: 100%; }
+  .tm-weekly-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+  .tm-weekly-metrics > div { padding: .4rem .5rem; }
+  .tm-weekly-review table { font-size: .75rem; }
+  .tm-weekly-review :is(th, td) { padding-inline: .125rem; }
+}

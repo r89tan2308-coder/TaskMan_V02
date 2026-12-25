@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
+import { useModalFocus } from './useModalFocus';
 
 type DialogTone = 'default' | 'danger';
 
@@ -65,6 +66,7 @@ const normalizeDialogInput = (input: AppDialogInput): Omit<DialogConfig, 'kind'>
 const getPortalThemeClassName = () => {
   if (typeof document === 'undefined') return '';
   const appRoot = document.querySelector('.tm-app');
+  if (appRoot?.classList.contains('tm-theme-studio3d')) return 'tm-theme-studio3d';
   if (appRoot?.classList.contains('tm-theme-instrument')) return 'tm-theme-instrument';
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
   if (appRoot?.classList.contains('tm-theme-elegant')) return 'tm-theme-elegant';
@@ -102,7 +104,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
   const copy = APP_DIALOG_COPY[locale];
   const [dialogs, setDialogs] = useState<PendingDialog[]>([]);
   const nextIdRef = useRef(1);
-  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLElement | null>(null);
   const currentDialog = dialogs[0] ?? null;
 
   const openDialog = useCallback((config: DialogConfig) => {
@@ -150,24 +152,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
     };
   }, [api]);
 
-  useEffect(() => {
-    if (!currentDialog) return;
-    const frameId = window.requestAnimationFrame(() => {
-      confirmButtonRef.current?.focus({ preventScroll: true });
-    });
-    return () => window.cancelAnimationFrame(frameId);
-  }, [currentDialog]);
-
-  useEffect(() => {
-    if (!currentDialog) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        settleDialog(false);
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [currentDialog, settleDialog]);
+  useModalFocus(dialogRef, Boolean(currentDialog), () => settleDialog(false), currentDialog?.id);
 
   const isConfirm = currentDialog?.kind === 'confirm';
   const title = currentDialog?.title ?? (isConfirm ? copy.confirmTitle : copy.alertTitle);
@@ -187,6 +172,8 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
       }}
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className={`tm-service-dialog tm-panel ${themeClassName} ${
           currentDialog.tone === 'danger' ? 'tm-service-dialog-danger' : ''
         }`}
@@ -214,7 +201,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
             </button>
           ) : null}
           <button
-            ref={confirmButtonRef}
+            data-modal-initial-focus
             type="button"
             className={`tm-button ${
               currentDialog.tone === 'danger' ? 'tm-button-danger' : 'tm-button-primary'

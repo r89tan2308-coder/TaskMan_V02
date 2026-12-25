@@ -1,10 +1,20 @@
 import { LedgerEvent } from '../entities/ledger/types';
 import { Task } from '../entities/task/types';
 import { isTaskAllowedOnDate } from '../entities/task/weekdays';
+import {
+  compareTaskEventOrder,
+  getLatestTaskEventsByDay,
+  isDoneEvent,
+  isMissedEvent,
+  isUndoEvent,
+  parseEventTimestamp,
+  reconcileTaskEvents
+} from './taskEventHistory';
+export { isDoneEvent, isMissedEvent, isUndoEvent, parseEventTimestamp } from './taskEventHistory';
 
 export type TaskStatus = 'pending' | 'overdue' | 'completed' | 'missed';
 
-const isSameLocalDate = (left: Date, right: Date) =>
+export const isSameLocalDate = (left: Date, right: Date) =>
   left.getFullYear() === right.getFullYear() &&
   left.getMonth() === right.getMonth() &&
   left.getDate() === right.getDate();
@@ -21,22 +31,6 @@ export const startOfLocalWeek = (date: Date) => {
 };
 
 const pad2 = (value: number) => value.toString().padStart(2, '0');
-
-export const parseEventTimestamp = (value: unknown) => {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : NaN;
-  }
-  if (value instanceof Date) {
-    return value.getTime();
-  }
-  if (typeof value !== 'string') {
-    return NaN;
-  }
-  const parsed = Date.parse(value);
-  if (!Number.isNaN(parsed)) return parsed;
-  const numericFallback = Number(value);
-  return Number.isFinite(numericFallback) ? numericFallback : NaN;
-};
 
 const parseIsoDate = (value?: string) => {
   if (!value) return null;
@@ -118,35 +112,26 @@ export const getTaskPeriodKey = (task: Task, date: Date) => {
 export const getLatestEventForTaskPeriod = (task: Task, events: LedgerEvent[], referenceDate: Date) => {
   const targetKey = getTaskPeriodKey(task, referenceDate);
   let latest: LedgerEvent | null = null;
-  let latestTime = NaN;
-  for (const event of events) {
+  for (const event of reconcileTaskEvents(events)) {
+    if (event.taskId !== task.id) continue;
     const eventTime = parseEventTimestamp(event.createdAt);
-    if (Number.isNaN(eventTime)) continue;
     if (getTaskPeriodKey(task, new Date(eventTime)) !== targetKey) continue;
-    if (!latest || Number.isNaN(latestTime) || latestTime < eventTime) {
+    if (!latest || compareTaskEventOrder(event, latest) >= 0) {
       latest = event;
-      latestTime = eventTime;
     }
   }
   return latest;
 };
 
-export const isUndoEvent = (event: LedgerEvent) =>
-  event.note === 'TASK_UNDO' ||
-  event.note === 'undo' ||
-  event.meta?.eventType === 'TASK_UNDO';
-
-export const isMissedEvent = (event: LedgerEvent) =>
-  event.note === 'TASK_MISSED' ||
-  event.meta?.eventType === 'TASK_MISSED';
-
-export const isDoneEvent = (event: LedgerEvent) =>
-  event.note === 'TASK_DONE' ||
-  event.meta?.eventType === 'TASK_DONE' ||
-  event.deltaXp > 0;
-
 export const isTaskAllowedInTodayFlow = (task: Task, date: Date) =>
   task.periodicity === 'one-time' ? true : isTaskAllowedOnDate(task, date);
+
+export const shouldSurfaceTaskInToday = (task: Task, now = new Date()) => {
+  if (!isTaskAllowedInTodayFlow(task, now)) return false;
+  if (task.periodicity === 'daily') return true;
+  const deadline = getCurrentPeriodDeadline(task, now);
+  return Boolean(deadline && isSameLocalDate(deadline, now));
+};
 
 export const buildTaskStatusById = (
   tasks: Task[],
@@ -202,7 +187,7 @@ export const getCompletedTodayTaskIds = (tasks: Task[], events: LedgerEvent[], r
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
   const latestByTaskIdToday = new Map<string, LedgerEvent>();
 
-  for (const event of events) {
+  for (const event of getLatestTaskEventsByDay(events)) {
     if (event.kind !== 'task' || !event.taskId) continue;
     const task = tasksById.get(event.taskId);
     if (!task) continue;

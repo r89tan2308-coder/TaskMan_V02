@@ -1,5 +1,7 @@
 import {
   useEffect,
+  lazy,
+  Suspense,
   useId,
   useMemo,
   useRef,
@@ -15,6 +17,16 @@ import dayRing50 from '../assets/classic-today/day-ring-50.webp';
 import dayRing75 from '../assets/classic-today/day-ring-75.webp';
 import { showAppAlert, showAppConfirm } from '../components/AppDialog';
 import { TaskEditorModal } from '../components/TaskEditorModal';
+import { QuickTask } from '../components/QuickTask';
+import { TaskFocus } from '../components/TaskFocus';
+import { useTaskFocus } from '../hooks/useTaskFocus';
+import { TaskActionNotice, useTaskNotice } from '../components/TaskActionNotice';
+import { TaskActionMenu } from '../components/TaskActionMenu';
+import { TaskDetailsDialog } from '../components/TaskDetailsDialog';
+import { DayPlanActions } from '../components/DayPlanActions';
+import { useModalFocus } from '../components/useModalFocus';
+import { canStudioTaskMenuSkip, runTaskMenuAction, type TaskMenuHandlers } from '../components/taskActionMenuModel';
+import { buildTaskReorder, getTaskMoveTargets, getTaskSortValue, type TaskMoveTargets } from '../logic/taskReorder';
 import { Project } from '../entities/project/types';
 import {
   Task,
@@ -32,34 +44,58 @@ import {
   normalizeAllowedWeekdays
 } from '../entities/task/weekdays';
 import { Reward } from '../entities/reward/types';
-import { deleteTask, listTasks, updateTask } from '../services/tasksService';
+import { deleteTask, listTasks, TaskConflictError, type TaskChanges, type TaskUndo, updateTaskFields } from '../services/tasksService';
 import { listProjects } from '../services/projectsService';
 import { logTaskEvent } from '../services/taskEventService';
-import { getXpBalance } from '../services/xpService';
-import { addEvent, deleteEvent, listEvents } from '../db/repositories/ledgerRepo';
+import { computeXpBalance } from '../logic/ledger';
+import { TaskListBatch } from '../components/TaskListBatch';
+import { deleteEvent, listEvents } from '../db/repositories/ledgerRepo';
 import { getAppMetaValue } from '../db/repositories/appMetaRepo';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
+import { focusSearchResult, readLocation, type SearchTarget } from '../navigation';
+import { buildDefaultCharacteristics, buildDefaultSegments, buildDefaultSkills } from './skillDefaults';
+import { getLocalizedNoteDisplay } from './noteSeeds';
+import { searchPreview } from './searchPreview';
 import { db } from '../db';
-import { xpForTask } from '../logic/xp';
+import { DEFAULT_TASK_XP, xpForTask } from '../logic/xp';
 import { computeTaskDailyStreak } from '../logic/streak';
 import { enumerateDisplayGroups } from '../logic/taskDisplayOrder';
+import { deriveTodayOverviewStats } from '../logic/todayOverviewStats';
+import { getTaskQuotaProgress } from '../logic/taskQuota';
+import { buildTodayHistory, type TaskCompletion } from '../logic/todayHistory';
+import { useCurrentTime } from '../hooks/useCurrentTime';
+import { useRewardStatuses } from '../hooks/useRewardStatuses';
+import { nextRewardGoal } from '../logic/rewardAvailability';
+import { readPinnedRewards } from '../services/rewardsService';
 import {
   buildTaskStatusById,
-  getCompletedTodayTaskIds,
   getCurrentPeriodDeadline,
-  getTaskPeriodKey,
-  isDoneEvent,
-  isMissedEvent,
+  startOfLocalDay,
+  isSameLocalDate,
   isTaskAllowedInTodayFlow,
-  isUndoEvent,
   parseEventTimestamp,
-  startOfLocalWeek,
-  type TaskStatus
+  shouldSurfaceTaskInToday
 } from '../logic/taskStatus';
 import { LedgerEvent } from '../entities/ledger/types';
 import { StreakState } from '../entities/streak/types';
 import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
 import { emitPetEvent } from '../features/pet/petEvents';
+import { Retro3DLazyBoundary } from '../features/retro3d/Retro3DLazyBoundary';
+import { StudioStartupFallback } from '../features/retro3d/StudioStartupFallback';
+import { useRetro3DCapabilities } from '../features/retro3d/capabilities';
+import { useStudioView } from '../features/retro3d/StudioViewProvider';
+import { buildStudioMainBinding, resolveStudioUndoEntry } from '../features/retro3d/studioMainBinding';
+import type { Retro3DAction, Retro3DFallbackReason, Retro3DRoute } from '../features/retro3d/types';
+
+// Keep Three/R3F out of the main Today bundle and unsupported-device fallback.
+const StudioTodayCanvas = lazy(() => import('../features/retro3d/StudioTodayCanvas')
+  .then((module) => ({ default: module.StudioTodayCanvas })));
+const STUDIO_MAIN_MODEL_URL = `${import.meta.env.BASE_URL}studio3d/studio-kit.glb?v=studio-20260907-precision-v1`;
+const STUDIO_MAIN_POSTER_URL = `${import.meta.env.BASE_URL}studio3d/studio-poster.webp?v=studio-20260907-softlight-v1`;
+const STUDIO_MAIN_DECODERS = {
+  meshopt: true,
+  ktx2TranscoderPath: `${import.meta.env.BASE_URL}retro3d/basis/`
+};
 
 type TaskFilter = 'all' | Periodicity;
 type TaskSort = 'manual' | 'rarity' | 'createdAt';
@@ -114,12 +150,8 @@ const TASK_SORTS: Array<{ value: TaskSort; label: string }> = [
   { value: 'createdAt', label: 'По времени создания' }
 ];
 const TODAY_QUEUE_TABS: TodayQueueTab[] = ['today', 'inbox', 'next', 'backlog'];
-const COMPLETION_FEEDBACK_TIMEOUT_MS = 1800;
-const COMPLETION_CARD_ANIMATION_MS = 320;
+const COMPLETION_FEEDBACK_TIMEOUT_MS = 8000;
 const COMPLETION_FLOAT_FX_TIMEOUT_MS = 1500;
-const TASK_OVERFLOW_MENU_GUTTER_PX = 16;
-const TASK_OVERFLOW_MENU_OFFSET_PX = 6;
-const TASK_OVERFLOW_MENU_MAX_WIDTH_PX = 220;
 const QUEUE_LABELS: Record<TodayQueueTab, string> = {
   today: 'Today',
   inbox: 'Inbox',
@@ -198,6 +230,9 @@ const TODAY_COPY = {
     showDetails: 'Показать детали',
     hideMove: 'Скрыть перенос',
     move: 'Перенести',
+    focus: 'Режим фокуса',
+    moveUp: 'Выше',
+    moveDown: 'Ниже',
     dragDetailsHint: 'Перетащить для ручной сортировки или нажать для деталей',
     planningBadge: 'Планирование',
     remindPrefix: 'Напомнить',
@@ -230,9 +265,16 @@ const TODAY_COPY = {
     },
     comment: 'Комментарий',
     rewardNotSelected: 'Награда не выбрана',
+    rewardsClaimed: 'Все награды получены',
+    rewardsPaused: 'Награды на паузе',
+    cooldownHint: 'В магазине видно, когда можно повторить покупку.',
     rewardRemaining: (xp: number) => `Осталось ${xp} XP`,
     rewardUnlocked: 'Награда уже открыта',
-    rewardEmptyHint: 'Добавь награду, и здесь сразу появится ближайшая цель с прогрессом.',
+    rewardEmptyHint: 'Придумай награду в магазине. Например, перерыв за 5 XP.',
+    openShop: 'Открыть магазин',
+    firstTaskTitle: 'Что сделаешь сегодня?',
+    firstTaskHint: `Добавь дело и отметь его выполненным. Получишь ${DEFAULT_TASK_XP} XP на награду в магазине.`,
+    localDataHint: 'Задачи хранятся в этом браузере. Резервную копию можно создать в настройках.',
     currentXp: (xp: number) => `Сейчас у тебя ${xp} XP`,
     elegant: {
       todayTitle: 'Сегодня',
@@ -298,8 +340,8 @@ const TODAY_COPY = {
     deleteConfirm: (title: string) => `Удалить задачу "${title}"?`,
     deleteConfirmLabel: 'Удалить',
     unableMoveTask: 'Не удалось перенести задачу.',
-    taskDeletedLedgerFailed: 'Задача удалена, но запись в журнал добавить не удалось.',
     failedDeleteTask: 'Не удалось удалить задачу.',
+    taskConflict: 'Задача изменилась или была удалена. Проверьте обновлённый список.',
     failedUpdateProgress: 'Не удалось обновить прогресс.',
     failedUpdateChecklist: 'Не удалось обновить чеклист.',
     failedReorderTasks: 'Не удалось изменить порядок задач.',
@@ -344,7 +386,7 @@ const TODAY_COPY = {
     noResultsText: 'Попробуй изменить поиск или фильтры.',
     noAppResultsText: 'Ничего не найдено в задачах, заметках и навыках.',
     activeEmptyTitle: 'Активных задач на сегодня нет',
-    activeEmptyText: 'Добавь новую задачу или возьми что-то из следующего слоя.',
+    activeEmptyText: 'Добавь задачу или выбери дело из очереди «Далее».',
     dueSoonTitle: 'Скоро дедлайн',
     todayTitle: 'Сегодня',
     todayDoneTitle: 'На сегодня всё',
@@ -409,6 +451,9 @@ const TODAY_COPY = {
     showDetails: 'Show details',
     hideMove: 'Hide move',
     move: 'Move',
+    focus: 'Focus mode',
+    moveUp: 'Move up',
+    moveDown: 'Move down',
     dragDetailsHint: 'Drag to reorder or click for details',
     planningBadge: 'Planning',
     remindPrefix: 'Remind',
@@ -441,9 +486,16 @@ const TODAY_COPY = {
     },
     comment: 'Comment',
     rewardNotSelected: 'No reward selected',
+    rewardsClaimed: 'All rewards claimed',
+    rewardsPaused: 'Rewards on cooldown',
+    cooldownHint: 'Check the shop to see when you can buy again.',
     rewardRemaining: (xp: number) => `${xp} XP left`,
     rewardUnlocked: 'Reward already unlocked',
-    rewardEmptyHint: 'Add a reward and the nearest goal will appear here with progress.',
+    rewardEmptyHint: 'Create a reward in the shop, like a break for 5 XP.',
+    openShop: 'Open shop',
+    firstTaskTitle: 'What will you do today?',
+    firstTaskHint: `Add one small task. Mark it done to earn ${DEFAULT_TASK_XP} XP and spend them on a reward you choose.`,
+    localDataHint: 'Tasks are stored in this browser. You can make a backup in Settings.',
     currentXp: (xp: number) => `You have ${xp} XP now`,
     elegant: {
       todayTitle: 'Today',
@@ -509,8 +561,8 @@ const TODAY_COPY = {
     deleteConfirm: (title: string) => `Delete task "${title}"?`,
     deleteConfirmLabel: 'Delete',
     unableMoveTask: 'Could not move the task.',
-    taskDeletedLedgerFailed: 'Task deleted, but the ledger record could not be added.',
     failedDeleteTask: 'Could not delete the task.',
+    taskConflict: 'The task changed or was deleted. Check the refreshed list.',
     failedUpdateProgress: 'Could not update progress.',
     failedUpdateChecklist: 'Could not update the checklist.',
     failedReorderTasks: 'Could not reorder tasks.',
@@ -555,7 +607,7 @@ const TODAY_COPY = {
     noResultsText: 'Try changing the search or filters.',
     noAppResultsText: 'Nothing found in tasks, notes, or skills.',
     activeEmptyTitle: 'No active tasks for today',
-    activeEmptyText: 'Add a new task or pull something from the next layer.',
+    activeEmptyText: 'Add a task or pick one from the Next queue.',
     dueSoonTitle: 'Due soon',
     todayTitle: 'Today',
     todayDoneTitle: 'All done for today',
@@ -587,33 +639,10 @@ const weekdaySelectionsEqual = (
       left.length === right.length &&
       right.every((weekday, index) => left[index] === weekday)
   );
-const PINNED_REWARDS_META_KEY = 'pinnedRewards';
 const SKILLS_STATS_META_KEY = 'skillsStats';
 const SKILLS_NOTES_META_KEY = 'skillsNotes';
 const BALANCE_WHEEL_META_KEY = 'balanceWheel';
 const NOTES_META_KEY = 'notes';
-const DEFAULT_CHARACTERISTIC_NAMES = [
-  'Выносливость',
-  'Сила',
-  'Ловкость',
-  'Интеллект',
-  'Харизма',
-  'Воля',
-  'Концентрация',
-  'Гибкость'
-];
-const DEFAULT_SKILL_NAMES = [
-  'Готовка',
-  'Вождение',
-  'Excel',
-  'Photoshop',
-  'Коммуникация',
-  'Планирование',
-  'Финансовая грамотность',
-  'Первая помощь',
-  'Публичные выступления',
-  'Домашний ремонт'
-];
 const MAX_TASK_TITLE_LENGTH = 120;
 const PROGRESS_STEP = 5;
 const DEBUG_COUNTS = false;
@@ -621,6 +650,7 @@ const DEBUG_COUNTS = false;
 const getPortalThemeClassName = () => {
   if (typeof document === 'undefined') return '';
   const appRoot = document.querySelector('.tm-app');
+  if (appRoot?.classList.contains('tm-theme-studio3d')) return 'tm-theme-studio3d';
   if (appRoot?.classList.contains('tm-theme-instrument')) return 'tm-theme-instrument';
   if (appRoot?.classList.contains('tm-theme-elegant')) return 'tm-theme-elegant';
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
@@ -657,14 +687,14 @@ interface TodayPageProps {
   onOpenRewards?: () => void;
   elegantProgressRingEnabled?: boolean;
   instrumentHorizontalLayout?: boolean;
+  studio3dEnabled?: boolean;
+  onStudioVisibilityChange?: (ready: boolean) => void;
+  studioRealisticLighting?: boolean;
+  studioCompletionLiquid?: boolean;
+  onNavigate?: (route: Retro3DRoute) => void;
+  onOpenResult: (result: SearchTarget) => void;
 }
 
-const isSameLocalDate = (left: Date, right: Date) =>
-  left.getFullYear() === right.getFullYear() &&
-  left.getMonth() === right.getMonth() &&
-  left.getDate() === right.getDate();
-
-const startOfLocalMonth = (date: Date) => new Date(date.getFullYear(), date.getMonth(), 1);
 const pad2 = (value: number) => value.toString().padStart(2, '0');
 
 const toIcsLocal = (date: Date) =>
@@ -786,13 +816,6 @@ const getNextDeadlineDate = (task: Task, now = new Date()) => {
   return shiftRecurringDeadline(task, current, 1);
 };
 
-const shouldSurfaceTaskInToday = (task: Task, now = new Date()) => {
-  if (!isTaskAllowedInTodayFlow(task, now)) return false;
-  if (task.periodicity === 'daily') return true;
-  const currentDeadline = getCurrentPeriodDeadline(task, now);
-  return Boolean(currentDeadline && isSameLocalDate(currentDeadline, now));
-};
-
 const getDueSoonMeta = (
   deadline: Date | null,
   now = new Date(),
@@ -855,17 +878,20 @@ const formatTodayHeroDate = (locale: AppLocale, date = new Date()) => {
   return value.charAt(0).toLocaleUpperCase(getDateTimeLocale(locale)) + value.slice(1);
 };
 
+const dateLabelFormatter = (locale: AppLocale, withDay: boolean) =>
+  new Intl.DateTimeFormat(getDateTimeLocale(locale), {
+    day: withDay ? '2-digit' : undefined,
+    month: withDay ? 'short' : undefined,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  });
+
 const formatDeadline = (value?: string | Date | null, locale: AppLocale = 'ru') => {
   if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(getDateTimeLocale(locale), {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(date);
+  return dateLabelFormatter(locale, true).format(date);
 };
 
 const formatOverdueLabel = (
@@ -1011,6 +1037,7 @@ function TaskProgressControls({
           value={value}
           onChange={handleRangeChange}
           className="tm-range"
+          aria-label={copy.progress}
           disabled={disabled}
         />
         <div className="flex items-center gap-2">
@@ -1022,6 +1049,7 @@ function TaskProgressControls({
             value={value}
             onChange={handleNumberChange}
             className="tm-input w-24 text-sm"
+            aria-label={`${copy.progress} (%)`}
             disabled={disabled}
           />
           <span className="text-xs">%</span>
@@ -1066,7 +1094,7 @@ const getChecklistProgressPercent = (checklist?: TaskChecklistItem[]) => {
   return Math.round(clampPercent((doneCount / checklist.length) * 100));
 };
 
-const buildSkillOptions = (stats?: SkillsStatsState) => {
+const buildSkillOptions = (locale: AppLocale, stats?: SkillsStatsState) => {
   const names: string[] = [];
   const seen = new Set<string>();
   const addName = (value?: string | null) => {
@@ -1081,8 +1109,8 @@ const buildSkillOptions = (stats?: SkillsStatsState) => {
   stats?.characteristics?.forEach((item) => addName(item?.name ?? ''));
   stats?.skills?.forEach((item) => addName(item?.name ?? ''));
   if (names.length === 0) {
-    DEFAULT_CHARACTERISTIC_NAMES.forEach(addName);
-    DEFAULT_SKILL_NAMES.forEach(addName);
+    buildDefaultCharacteristics(locale).forEach(item => addName(item.name));
+    buildDefaultSkills(locale).forEach(item => addName(item.name));
   }
   return names;
 };
@@ -1119,6 +1147,7 @@ const normalizeAppSearchNotes = (value?: AppSearchNotesPayload | AppSearchNoteEn
 };
 
 const buildSkillSearchItems = (
+  locale: AppLocale,
   stats?: SkillsStatsState,
   notes?: SkillsNotesState,
   wheel?: BalanceWheelState
@@ -1140,7 +1169,10 @@ const buildSkillSearchItems = (
     items.push({ id: id || key, kind, title: normalizedTitle, note: note.trim(), value });
   };
 
-  wheel?.segments?.forEach((segment, index) => {
+  const segments = wheel?.segments?.length ? wheel.segments : buildDefaultSegments(locale);
+  const characteristics = stats?.characteristics?.length ? stats.characteristics : buildDefaultCharacteristics(locale);
+  const skills = stats?.skills?.length ? stats.skills : buildDefaultSkills(locale);
+  segments.forEach((segment, index) => {
     addItem(
       'segment',
       normalizeSearchString(segment?.id) || `segment-${index}`,
@@ -1150,7 +1182,7 @@ const buildSkillSearchItems = (
     );
   });
 
-  stats?.characteristics?.forEach((characteristic, index) => {
+  characteristics.forEach((characteristic, index) => {
     const id = normalizeSearchString(characteristic?.id) || `characteristic-${index}`;
     addItem(
       'characteristic',
@@ -1161,7 +1193,7 @@ const buildSkillSearchItems = (
     );
   });
 
-  stats?.skills?.forEach((skill, index) => {
+  skills.forEach((skill, index) => {
     const id = normalizeSearchString(skill?.id) || `skill-${index}`;
     addItem(
       'skill',
@@ -1171,18 +1203,6 @@ const buildSkillSearchItems = (
       normalizeSearchNumber(skill?.value)
     );
   });
-
-  if (!stats?.characteristics?.length) {
-    DEFAULT_CHARACTERISTIC_NAMES.forEach((name, index) => {
-      addItem('characteristic', `default-characteristic-${index}`, name);
-    });
-  }
-
-  if (!stats?.skills?.length) {
-    DEFAULT_SKILL_NAMES.forEach((name, index) => {
-      addItem('skill', `default-skill-${index}`, name);
-    });
-  }
 
   return items;
 };
@@ -1280,6 +1300,7 @@ function SkillTagsInput({
 
 function AddTaskModal({
   open,
+  defaultBucket,
   onClose,
   onCreated,
   skillOptions,
@@ -1287,7 +1308,8 @@ function AddTaskModal({
 }: {
   open: boolean;
   onClose: () => void;
-  onCreated: () => Promise<void>;
+  defaultBucket: TaskBucket;
+  onCreated: (undo?: TaskUndo) => Promise<void>;
   skillOptions: string[];
   projects: Project[];
 }) {
@@ -1302,7 +1324,7 @@ function AddTaskModal({
       projects={projects}
       skillOptions={skillOptions}
       modalTitle={copy.newTaskTitle}
-      defaultBucket="inbox"
+      defaultBucket={defaultBucket}
     />
   );
 }
@@ -1325,34 +1347,17 @@ function CalendarModal({
   const { locale } = useLocale();
   const copy = TODAY_COPY[locale];
   const titleId = useId();
-  const returnFocusRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    returnFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => {
-      returnFocusRef.current?.focus();
-      returnFocusRef.current = null;
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCancel();
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [onCancel, open]);
+  const dateInputId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, open && Boolean(task), onCancel);
 
   if (!open || !task) return null;
 
   return (
     <div className="tm-modal-overlay fixed inset-0 bg-black/70 flex items-start sm:items-center justify-center px-4 py-6 overflow-y-auto">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="w-full max-w-md tm-panel p-6 shadow-xl max-h-[85vh] overflow-y-auto"
         role="dialog"
         aria-modal="true"
@@ -1362,8 +1367,9 @@ function CalendarModal({
         <p className="text-sm text-amber-200/80 mb-4">{task.title}</p>
         <div className="space-y-4">
           <div>
-            <label className="block text-sm tm-label mb-1">{copy.dateTime}</label>
+            <label htmlFor={dateInputId} className="block text-sm tm-label mb-1">{copy.dateTime}</label>
             <input
+              id={dateInputId}
               type="datetime-local"
               value={value}
               onChange={(event) => onChange(event.target.value)}
@@ -1374,6 +1380,7 @@ function CalendarModal({
             <button
               type="button"
               onClick={onCancel}
+              data-modal-initial-focus
               className="tm-button tm-button-ghost"
             >
               {copy.cancel}
@@ -1412,34 +1419,17 @@ function LogDateModal({
   const { locale } = useLocale();
   const copy = TODAY_COPY[locale];
   const titleId = useId();
-  const returnFocusRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    returnFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => {
-      returnFocusRef.current?.focus();
-      returnFocusRef.current = null;
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || busy || typeof document === 'undefined') return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCancel();
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [busy, onCancel, open]);
+  const dateInputId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, open && Boolean(task), () => { if (!busy) onCancel(); });
 
   if (!open || !task) return null;
 
   return (
     <div className="tm-modal-overlay fixed inset-0 bg-black/70 flex items-start sm:items-center justify-center px-4 py-6 overflow-y-auto">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="w-full max-w-md tm-panel p-6 shadow-xl max-h-[85vh] overflow-y-auto"
         role="dialog"
         aria-modal="true"
@@ -1449,8 +1439,9 @@ function LogDateModal({
         <p className="text-sm text-amber-200/80 mb-4">{task.title}</p>
         <div className="space-y-4">
           <div>
-            <label className="block text-sm tm-label mb-1">{copy.dateTime}</label>
+            <label htmlFor={dateInputId} className="block text-sm tm-label mb-1">{copy.dateTime}</label>
             <input
+              id={dateInputId}
               type="datetime-local"
               value={value}
               onChange={(event) => onChange(event.target.value)}
@@ -1462,6 +1453,7 @@ function LogDateModal({
             <button
               type="button"
               onClick={onCancel}
+              data-modal-initial-focus
               className="tm-button tm-button-ghost"
               disabled={busy}
             >
@@ -1493,7 +1485,7 @@ function EditTaskModal({
   open: boolean;
   task: Task | null;
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: (undo?: TaskUndo) => Promise<void>;
   skillOptions: string[];
   projects: Project[];
 }) {
@@ -2060,25 +2052,13 @@ function QueueSection({
   );
 }
 
-type CompletedTodayEntry = {
-  task: Task;
-  eventId: string;
-  completedAtLabel: string;
-  occurredAt: number;
-  xpDelta: number;
-};
-
-type CompletedHistoryEntry = {
-  task: Task;
-  eventId: string;
-  periodKey: string;
-  completedAtLabel: string;
-  occurredAt: number;
-  xpDelta: number;
-};
+type CompletedTodayEntry = TaskCompletion & { completedAtLabel: string };
+type CompletedHistoryEntry = TaskCompletion & { completedAtLabel?: string };
 
 type CompletionFeedback = {
   id: string;
+  taskId: string;
+  completionEventId: string;
   message: string;
   xpDelta: number;
   rewardMessage?: string;
@@ -2098,11 +2078,7 @@ type CompletionFloatFx = {
 const formatTimeOfDay = (value: unknown, locale: AppLocale = 'ru') => {
   const timestamp = parseEventTimestamp(value);
   if (Number.isNaN(timestamp)) return null;
-  return new Date(timestamp).toLocaleTimeString(getDateTimeLocale(locale), {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  });
+  return dateLabelFormatter(locale, false).format(timestamp);
 };
 
 const shouldShowTaskStreak = (streak?: StreakState | null): streak is StreakState =>
@@ -2116,17 +2092,21 @@ const formatTaskStreakLabel = (
 function TodayRewardStrip({
   xp,
   nextReward,
+  emptyReason,
   highlighted,
   onOpenRewards
 }: {
   xp: number;
   nextReward: Reward | null;
+  emptyReason: 'none' | 'claimed' | 'cooldown';
   highlighted?: boolean;
   onOpenRewards?: () => void;
 }) {
   const { locale } = useLocale();
   const copy = TODAY_COPY[locale];
   const rewardProgressPercent = nextReward ? getRewardProgressPercent(xp, nextReward.cost) : 0;
+  const emptyTitle = emptyReason === 'cooldown' ? copy.rewardsPaused
+    : emptyReason === 'claimed' ? copy.rewardsClaimed : copy.rewardNotSelected;
   const rewardProgressValue = nextReward ? Math.min(xp, nextReward.cost) : 0;
   const remainingXp = nextReward ? Math.max(nextReward.cost - xp, 0) : 0;
   const rewardState =
@@ -2163,7 +2143,7 @@ function TodayRewardStrip({
       className={[
         'tm-panel-soft tm-summary-panel tm-today-reward-strip tm-today-reward-card',
         `tm-today-reward-state-${rewardState}`,
-        highlighted ? 'tm-today-reward-strip-active' : ''
+        highlighted && nextReward ? 'tm-today-reward-strip-active' : ''
       ]
         .filter(Boolean)
         .join(' ')}
@@ -2173,7 +2153,7 @@ function TodayRewardStrip({
         <div className="min-w-0">
           <p className="tm-today-reward-kicker tm-elegant-reward-only">{rewardKicker}</p>
           <h2 className="text-lg font-semibold tm-title tm-today-reward-title">
-            {nextReward ? nextReward.name : copy.rewardNotSelected}
+            {nextReward ? nextReward.name : emptyTitle}
           </h2>
         </div>
         {nextReward ? (
@@ -2198,15 +2178,23 @@ function TodayRewardStrip({
       ) : (
         <>
           <div className="space-y-2 tm-legacy-reward-only">
-            <p className="tm-today-reward-remaining">{copy.rewardEmptyHint}</p>
+            <p className="tm-today-reward-remaining">
+              {emptyReason === 'cooldown' ? copy.cooldownHint : copy.rewardEmptyHint}
+            </p>
             <p className="tm-today-reward-subline">{copy.currentXp(xp)}</p>
           </div>
           <p className="tm-today-reward-remaining tm-elegant-reward-only">
-            {copy.elegant.rewardEmptyHint}
+            {emptyReason === 'cooldown' ? copy.cooldownHint : copy.elegant.rewardEmptyHint}
           </p>
         </>
       )}
 
+      {onOpenRewards && (
+        <button type="button" className="tm-button tm-button-ghost tm-button-sm tm-legacy-reward-only justify-self-start"
+          onClick={onOpenRewards}>
+          {copy.openShop}
+        </button>
+      )}
       <div className="tm-today-reward-footer tm-elegant-reward-footer">
         <p className="tm-today-reward-subline">
           {nextReward
@@ -2231,7 +2219,16 @@ function TodayRewardStrip({
   );
 }
 
+function highlightMatch(text: string, query: string) {
+  if (!query) return text;
+  const start = text.toLowerCase().indexOf(query);
+  if (start < 0) return text;
+  const end = start + query.length;
+  return <>{text.slice(0, start)}<mark className="bg-amber-400/30 text-inherit">{text.slice(start, end)}</mark>{text.slice(end)}</>;
+}
+
 function CompletedTodaySection({
+  query = '',
   entries,
   historyEntries,
   historyTotalCount,
@@ -2247,6 +2244,7 @@ function CompletedTodaySection({
   emptyStateText,
   taskStreakById
 }: {
+  query?: string;
   entries: CompletedTodayEntry[];
   historyEntries: CompletedHistoryEntry[];
   historyTotalCount: number;
@@ -2288,15 +2286,14 @@ function CompletedTodaySection({
       {expanded ? (
         entries.length > 0 ? (
           <div className="space-y-2">
-            {entries.map((entry) => (
-              (() => {
+            <TaskListBatch items={entries}>{(entry) => {
                 const taskStreak = taskStreakById.get(entry.task.id);
                 const completionReward = getCompletionRewardText(entry.task);
                 return (
                   <div key={`completed-today-${entry.task.id}-${entry.occurredAt}`} className="tm-card tm-completed-today-item px-3 py-3">
                     <div className="min-w-0 space-y-1">
                       <p className="tm-task-title tm-task-title-muted line-through">
-                        {entry.task.title}
+                        {highlightMatch(entry.task.title, query)}
                       </p>
                       <p className="text-xs text-amber-200/70 flex flex-wrap items-center gap-2">
                         <span>{formatXpDelta(entry.xpDelta)}</span>
@@ -2321,8 +2318,7 @@ function CompletedTodaySection({
                     </button>
                   </div>
                 );
-              })()
-            ))}
+            }}</TaskListBatch>
           </div>
         ) : (
           <p className="text-sm text-amber-200/70">{emptyStateText}</p>
@@ -2355,7 +2351,7 @@ function CompletedTodaySection({
                     >
                       <div className="min-w-0 space-y-1">
                         <p className="tm-task-title tm-task-title-muted line-through">
-                          {entry.task.title}
+                          {highlightMatch(entry.task.title, query)}
                         </p>
                         <p className="text-xs text-amber-200/70 flex flex-wrap items-center gap-2">
                           <span>{formatXpDelta(entry.xpDelta)}</span>
@@ -2479,9 +2475,12 @@ function WeekdaySelector({
   );
 }
 
-function CompletionFeedbackToast({ feedback }: { feedback: CompletionFeedback }) {
-  return (
-    <div className="tm-today-feedback-toast" role="status" aria-live="polite">
+function CompletionFeedbackToast({ feedback, disabled, onUndo }: {
+  feedback: CompletionFeedback; disabled: boolean; onUndo: () => void;
+}) {
+  const { locale } = useLocale();
+  return createPortal(
+    <div className="tm-today-feedback-toast tm-task-action-notice" role="status" aria-live="polite">
       <span className="tm-pill tm-chip tm-chip-xp">{formatXpDelta(feedback.xpDelta)}</span>
       <div className="min-w-0">
         <p className="text-sm font-semibold text-amber-50 truncate max-w-[14rem] sm:max-w-[20rem]">
@@ -2493,7 +2492,9 @@ function CompletionFeedbackToast({ feedback }: { feedback: CompletionFeedback })
           </p>
         ) : null}
       </div>
-    </div>
+      <button type="button" disabled={disabled} onClick={onUndo}>{TODAY_COPY[locale].undo}</button>
+    </div>,
+    document.getElementById('tm-themed-portal-root') ?? document.body
   );
 }
 
@@ -2509,8 +2510,56 @@ function TaskCompletionFloatFx({ fx }: { fx: CompletionFloatFx }) {
   );
 }
 
+/** One live details body for the native card and the Studio overlay. */
+function ExecutionTaskDetails({ task, planning, busy, id, showProgress, onMoveToBucket, onProgressChange, onChecklistItemToggle }: {
+  task: Task;
+  planning: boolean;
+  busy: boolean;
+  id?: string;
+  showProgress?: boolean;
+  onMoveToBucket: (task: Task, bucket: TaskBucket) => void;
+  onProgressChange: (task: Task, value: number) => void;
+  onChecklistItemToggle: (task: Task, itemId: string) => void;
+}) {
+  const { locale } = useLocale();
+  const copy = TODAY_COPY[locale];
+  const checklistItems = useMemo(() => Array.isArray(task.checklist)
+    ? [...task.checklist].sort((a, b) => a.order - b.order) : [], [task.checklist]);
+  const commentValue = task.comment?.trim();
+  return <div id={id} className="tm-task-details space-y-3">
+    {planning ? <div className="space-y-2">
+      <p className="tm-task-details-title">{copy.queue}</p>
+      <div className="flex flex-wrap gap-2">
+        {TODAY_QUEUE_TABS.map((bucket) => <button key={`${task.id}-${bucket}`} type="button"
+          onClick={() => onMoveToBucket(task, bucket)}
+          className={`tm-button tm-button-sm ${task.bucket === bucket ? 'tm-button-gold' : 'tm-button-ghost'}`}
+          aria-pressed={task.bucket === bucket} disabled={busy}>{copy.bucketActionLabels[bucket]}</button>)}
+      </div>
+    </div> : null}
+    {checklistItems.length ? <div className="space-y-2">
+      <p className="tm-task-details-title">{copy.checklist}</p>
+      <div className="space-y-2">
+        {checklistItems.map((item) => <label key={item.id} className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={item.done} onChange={() => onChecklistItemToggle(task, item.id)}
+            className="mt-1 h-4 w-4 accent-amber-500" disabled={busy} />
+          <span className={`tm-task-checklist-item ${item.done ? 'tm-task-checklist-item-done line-through text-amber-200/60' : ''}`}>
+            {item.text}
+          </span>
+        </label>)}
+      </div>
+    </div> : null}
+    {showProgress || task.progressEnabled ? <TaskProgressControls value={normalizeProgressValue(task.progressValue ?? 0)}
+      onChange={(value) => onProgressChange(task, value)} disabled={busy} /> : null}
+    {commentValue ? <div className="tm-task-comment-panel">
+      <p className="tm-task-details-title">{copy.comment}</p>
+      <p className="tm-task-details-text whitespace-pre-wrap">{commentValue}</p>
+    </div> : null}
+  </div>;
+}
+
 function ExecutionTaskCard({
   task,
+  query,
   queue,
   projectLabel,
   displayPosition,
@@ -2524,6 +2573,7 @@ function ExecutionTaskCard({
   deleting,
   onComplete,
   onPlan,
+  onFocusTask,
   onToggleDetails,
   onMoveToBucket,
   onEdit,
@@ -2533,6 +2583,8 @@ function ExecutionTaskCard({
   onAddToCalendar,
   onProgressChange,
   onChecklistItemToggle,
+  moveTargets,
+  onReorder,
   onDragStart,
   onDragOver,
   onDrop,
@@ -2542,6 +2594,7 @@ function ExecutionTaskCard({
   dragOver
 }: {
   task: Task;
+  query: string;
   queue: TodayQueueTab;
   projectLabel?: string;
   displayPosition: number;
@@ -2561,6 +2614,7 @@ function ExecutionTaskCard({
   deleting: boolean;
   onComplete: (task: Task, origin?: { x: number; y: number }) => void;
   onPlan: (task: Task) => void;
+  onFocusTask: (task: Task) => void;
   onToggleDetails: (task: Task) => void;
   onMoveToBucket: (task: Task, bucket: TaskBucket) => void;
   onEdit: (task: Task) => void;
@@ -2570,6 +2624,8 @@ function ExecutionTaskCard({
   onAddToCalendar: (task: Task) => void;
   onProgressChange: (task: Task, value: number) => void;
   onChecklistItemToggle: (task: Task, itemId: string) => void;
+  moveTargets?: TaskMoveTargets;
+  onReorder: (task: Task, direction: keyof TaskMoveTargets) => void;
   onDragStart: (event: DragEvent<HTMLElement>, taskId: string) => void;
   onDragOver: (event: DragEvent<HTMLDivElement>, taskId: string) => void;
   onDrop: (event: DragEvent<HTMLDivElement>, taskId: string) => void;
@@ -2588,8 +2644,9 @@ function ExecutionTaskCard({
   const overdueLabel = overdue ? formatOverdueLabel(deadlineDate, new Date(), copy.relativeTime) : null;
   const dueSoonMeta = overdue ? null : getDueSoonMeta(deadlineDate, new Date(), copy.relativeTime, locale);
   const commentValue = task.comment?.trim();
-  const commentPreview =
-    commentValue && commentValue.length > 120 ? `${commentValue.slice(0, 117)}...` : commentValue;
+  const commentPreview = query
+    ? searchPreview(query, commentValue ?? '', ...(task.checklist ?? []).map(item => item.text))
+    : commentValue && commentValue.length > 120 ? `${commentValue.slice(0, 117)}...` : commentValue;
   const completionReward = getCompletionRewardText(task);
   const progressEnabled = Boolean(task.progressEnabled);
   const progressValue = normalizeProgressValue(task.progressValue ?? 0);
@@ -2615,85 +2672,12 @@ function ExecutionTaskCard({
   const [menuOpen, setMenuOpen] = useState(false);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const [menuPosition, setMenuPosition] = useState<{
-    top: number;
-    left: number;
-    width: number;
-    maxHeight: number;
-  } | null>(null);
   const portalThemeClassName = getPortalThemeClassName();
   const suppressTitleClickRef = useRef(false);
-
-  useEffect(() => {
-    if (!menuOpen) {
-      setMenuPosition(null);
-      return;
-    }
-
-    const updateMenuPosition = () => {
-      const anchor = moreButtonRef.current;
-      if (!anchor || typeof window === 'undefined') return;
-      const rect = anchor.getBoundingClientRect();
-      const availableWidth = Math.max(160, window.innerWidth - TASK_OVERFLOW_MENU_GUTTER_PX * 2);
-      const width = Math.min(TASK_OVERFLOW_MENU_MAX_WIDTH_PX, availableWidth);
-      const viewportBottom = window.innerHeight - TASK_OVERFLOW_MENU_GUTTER_PX;
-      const maxMenuHeight = Math.max(160, window.innerHeight - TASK_OVERFLOW_MENU_GUTTER_PX * 2);
-      const menuHeight = Math.min(menuRef.current?.offsetHeight ?? 280, maxMenuHeight);
-      const preferredLeft = rect.right - width;
-      const maxLeft = Math.max(
-        TASK_OVERFLOW_MENU_GUTTER_PX,
-        window.innerWidth - width - TASK_OVERFLOW_MENU_GUTTER_PX
-      );
-      const left = Math.min(Math.max(TASK_OVERFLOW_MENU_GUTTER_PX, preferredLeft), maxLeft);
-      const bottomTop = rect.bottom + TASK_OVERFLOW_MENU_OFFSET_PX;
-      const preferredTop =
-        bottomTop + menuHeight <= window.innerHeight - TASK_OVERFLOW_MENU_GUTTER_PX
-          ? bottomTop
-          : rect.top - menuHeight - TASK_OVERFLOW_MENU_OFFSET_PX;
-      const maxTop = Math.max(TASK_OVERFLOW_MENU_GUTTER_PX, viewportBottom - menuHeight);
-      const top = Math.min(Math.max(TASK_OVERFLOW_MENU_GUTTER_PX, preferredTop), maxTop);
-      const maxHeight = Math.max(160, viewportBottom - top);
-
-      setMenuPosition({ top, left, width, maxHeight });
-    };
-
-    updateMenuPosition();
-    const frameId = window.requestAnimationFrame(updateMenuPosition);
-    window.addEventListener('resize', updateMenuPosition);
-    window.addEventListener('scroll', updateMenuPosition, true);
-    return () => {
-      window.cancelAnimationFrame(frameId);
-      window.removeEventListener('resize', updateMenuPosition);
-      window.removeEventListener('scroll', updateMenuPosition, true);
-    };
-  }, [menuOpen]);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
-      const target = event.target as Node;
-      if (menuRef.current?.contains(target) || moreButtonRef.current?.contains(target)) return;
-      setMenuOpen(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('touchstart', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('touchstart', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [menuOpen]);
-
-  const runMenuAction = (action: () => void) => {
-    setMenuOpen(false);
-    action();
+  const menuHandlers: TaskMenuHandlers<Task> = {
+    details: onToggleDetails, focus: onFocusTask, plan: onPlan, 'log-date': onLogAtDate,
+    up: (item) => onReorder(item, 'up'), down: (item) => onReorder(item, 'down'),
+    calendar: onAddToCalendar, edit: onEdit, skip: onSkip, delete: onDelete
   };
 
   const handleTitleDragStart = (event: DragEvent<HTMLElement>) => {
@@ -2748,7 +2732,7 @@ function ExecutionTaskCard({
               <span
                 className={`tm-task-title tm-task-title-rarity ${taskValueToneClass} min-w-0 flex-1 whitespace-normal break-words`}
               >
-                {task.title}
+                {highlightMatch(task.title, query)}
               </span>
             </button>
             {overdueLabel || dueSoonMeta || planning ? (
@@ -2781,12 +2765,12 @@ function ExecutionTaskCard({
           </p>
           {completionReward ? (
             <p className="tm-task-completion-reward">
-              {copy.completionRewardLabel(completionReward)}
+              {highlightMatch(copy.completionRewardLabel(completionReward), query)}
             </p>
           ) : null}
           {projectLabel ? (
             <div>
-              <span className="tm-project-chip tm-chip tm-chip-project">{projectLabel}</span>
+              <span className="tm-project-chip tm-chip tm-chip-project">{highlightMatch(projectLabel, query)}</span>
             </div>
           ) : null}
           {hasChecklist ? (
@@ -2798,7 +2782,7 @@ function ExecutionTaskCard({
             <div className="tm-task-tags">
               {skillTags.map((tag, index) => (
                 <span key={`${task.id}-tag-${index}`} className="tm-task-tag tm-chip tm-chip-muted tm-chip-sm">
-                  {tag}
+                  {highlightMatch(tag, query)}
                 </span>
               ))}
             </div>
@@ -2807,7 +2791,7 @@ function ExecutionTaskCard({
             <p className="text-sm text-amber-200/70">{deadlineLabel}</p>
           ) : null}
           {commentPreview && !showDetails ? (
-            <p className="text-sm text-amber-100/90 whitespace-pre-wrap">{commentPreview}</p>
+            <p className="text-sm text-amber-100/90 whitespace-pre-wrap">{highlightMatch(commentPreview, query)}</p>
           ) : null}
           {quotaStatus ? (
             <p className="text-xs text-amber-200/70">
@@ -2853,149 +2837,17 @@ function ExecutionTaskCard({
           </button>
         </div>
       </div>
-      {menuOpen && menuPosition
-        ? createPortal(
-            <div
-              ref={menuRef}
-              className={`tm-task-overflow-menu ${portalThemeClassName}`}
-              role="menu"
-              aria-label={copy.actionsFor(task.title)}
-              style={{
-                top: `${menuPosition.top}px`,
-                left: `${menuPosition.left}px`,
-                width: `${menuPosition.width}px`,
-                maxHeight: `${menuPosition.maxHeight}px`
-              }}
-            >
-              <button
-                type="button"
-                className="tm-task-overflow-item"
-                onClick={() => runMenuAction(() => onToggleDetails(task))}
-                disabled={busy}
-                role="menuitem"
-              >
-                {detailsLabel}
-              </button>
-              <button
-                type="button"
-                className="tm-task-overflow-item"
-                onClick={() => runMenuAction(() => onPlan(task))}
-                disabled={busy}
-                role="menuitem"
-              >
-                {planLabel}
-              </button>
-              <button
-                type="button"
-                className="tm-task-overflow-item"
-                onClick={() => runMenuAction(() => onLogAtDate(task))}
-                disabled={busy}
-                role="menuitem"
-              >
-                {copy.logAtDate}
-              </button>
-              <button
-                type="button"
-                className="tm-task-overflow-item"
-                onClick={() => runMenuAction(() => onAddToCalendar(task))}
-                disabled={busy}
-                role="menuitem"
-              >
-                {copy.calendarAction}
-              </button>
-              <button
-                type="button"
-                className="tm-task-overflow-item"
-                onClick={() => runMenuAction(() => onEdit(task))}
-                disabled={busy}
-                role="menuitem"
-              >
-                {copy.edit}
-              </button>
-              {showPenaltyAction ? (
-                <button
-                  type="button"
-                  className="tm-task-overflow-item tm-task-overflow-item-danger"
-                  onClick={() => runMenuAction(() => onSkip(task))}
-                  disabled={busy}
-                  role="menuitem"
-                >
-                  {copy.skip}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="tm-task-overflow-item tm-task-overflow-item-danger"
-                onClick={() => runMenuAction(() => onDelete(task))}
-                disabled={busy}
-                role="menuitem"
-              >
-                {deleting ? copy.deleting : copy.delete}
-              </button>
-            </div>,
-            document.body
-          )
-        : null}
-      {showDetails ? (
-        <div id={detailsId} className="tm-task-details space-y-3">
-          {planning ? (
-            <div className="space-y-2">
-              <p className="tm-task-details-title">{copy.queue}</p>
-              <div className="flex flex-wrap gap-2">
-                {TODAY_QUEUE_TABS.map((bucket) => (
-                  <button
-                    key={`${task.id}-${bucket}`}
-                    type="button"
-                    onClick={() => onMoveToBucket(task, bucket)}
-                    className={`tm-button tm-button-sm ${task.bucket === bucket ? 'tm-button-gold' : 'tm-button-ghost'}`}
-                    disabled={busy}
-                  >
-                    {copy.bucketActionLabels[bucket]}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          {hasChecklist ? (
-            <div className="space-y-2">
-              <p className="tm-task-details-title">{copy.checklist}</p>
-              <div className="space-y-2">
-                {checklistItems.map((item) => (
-                  <label key={item.id} className="flex items-start gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={item.done}
-                      onChange={() => onChecklistItemToggle(task, item.id)}
-                      className="mt-1 h-4 w-4 accent-amber-500"
-                      disabled={busy}
-                    />
-                    <span
-                      className={`tm-task-checklist-item ${
-                        item.done ? 'tm-task-checklist-item-done line-through text-amber-200/60' : ''
-                      }`}
-                    >
-                      {item.text}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          {progressEnabled ? (
-            <TaskProgressControls
-              value={progressValue}
-              onChange={(value) => onProgressChange(task, value)}
-              disabled={busy}
-            />
-          ) : null}
-          {commentValue ? (
-            <div className="tm-task-comment-panel">
-              <p className="tm-task-details-title">{copy.comment}</p>
-              <p className="tm-task-details-text whitespace-pre-wrap">{commentValue}</p>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {menuOpen && moreButtonRef.current ? <TaskActionMenu
+        anchor={moreButtonRef.current} label={copy.actionsFor(task.title)}
+        copy={{ ...copy, details: detailsLabel, plan: planLabel }}
+        busy={busy} deleting={deleting} showPenaltyAction={showPenaltyAction}
+        moveTargets={moveTargets}
+        themeClassName={portalThemeClassName} onClose={() => setMenuOpen(false)}
+        onAction={(action) => runTaskMenuAction(action, task, menuHandlers)}
+      /> : null}
+      {showDetails ? <ExecutionTaskDetails id={detailsId} task={task} planning={planning} busy={busy}
+        onMoveToBucket={onMoveToBucket} onProgressChange={onProgressChange}
+        onChecklistItemToggle={onChecklistItemToggle} /> : null}
     </div>
   );
 }
@@ -3013,17 +2865,38 @@ function TodayTaskWorkspace({
 export function TodayPage({
   onOpenRewards,
   elegantProgressRingEnabled = true,
-  instrumentHorizontalLayout = false
+  instrumentHorizontalLayout = false,
+  studio3dEnabled = false,
+  onStudioVisibilityChange,
+  studioRealisticLighting = true,
+  studioCompletionLiquid = true,
+  onNavigate,
+  onOpenResult
 }: TodayPageProps) {
   const { locale } = useLocale();
   const copy = TODAY_COPY[locale];
+  const currentTime = useCurrentTime();
+  const referenceDate = useMemo(() => new Date(currentTime), [currentTime]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [ledgerEvents, setLedgerEvents] = useState<LedgerEvent[]>([]);
-  const [filter, setFilter] = useState<TaskFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [activeQueue, setActiveQueue] = useState<TodayQueueTab>('today');
+  const [initialView] = useState<{
+    filter?: TaskFilter;
+    searchQuery?: string;
+    activeQueue?: TodayQueueTab;
+    sortMode?: TaskSort;
+    result?: SearchTarget;
+  }>(() => window.history.state?.taskmanToday ?? {});
+  const [filter, setFilter] = useState<TaskFilter>(TASK_FILTERS.find(value => value === initialView.filter) ?? 'all');
+  const [searchQuery, setQuery] = useState(typeof initialView.searchQuery === 'string' ? initialView.searchQuery : '');
+  const [returnResult, setReturnResult] = useState(initialView.result);
+  const setSearchQuery = (value: string) => {
+    setReturnResult(undefined);
+    setQuery(value);
+  };
+  const [activeQueue, setActiveQueue] = useState<TodayQueueTab>(
+    TODAY_QUEUE_TABS.find(value => value === initialView.activeQueue) ?? 'today'
+  );
   const [xp, setXp] = useState(0);
-  const [dailyXp, setDailyXp] = useState(0);
   const [projects, setProjects] = useState<Project[]>([]);
   const [rewards, setRewards] = useState<Reward[]>([]);
   const [pinnedRewardIds, setPinnedRewardIds] = useState<string[]>([]);
@@ -3038,10 +2911,46 @@ export function TodayPage({
   const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
   const [calendarTask, setCalendarTask] = useState<Task | null>(null);
   const [calendarValue, setCalendarValue] = useState('');
-  const [taskStatusById, setTaskStatusById] = useState<Record<string, TaskStatus>>({});
-  const [completedTodayCount, setCompletedTodayCount] = useState(0);
+  const midnight = startOfLocalDay(referenceDate).getTime();
+  const day = useMemo(() => new Date(midnight), [midnight]);
+  const { today: todayCompletions, history: completedHistoryEntries, currentEvents, dailyXp } =
+    useMemo(() => buildTodayHistory(tasks, ledgerEvents, day), [tasks, ledgerEvents, day]);
+  // Deadlines change every minute, but the current period changes only at midnight.
+  const taskStatusById = useMemo(
+    () => buildTaskStatusById(tasks, currentEvents, referenceDate),
+    [tasks, currentEvents, referenceDate]
+  );
+  const completedTodayCount = todayCompletions.length;
   const [sortOpen, setSortOpen] = useState(false);
-  const [sortMode, setSortMode] = useState<TaskSort>('manual');
+  const [sortMode, setSortMode] = useState<TaskSort>(
+    TASK_SORTS.find(option => option.value === initialView.sortMode)?.value ?? 'manual'
+  );
+  const rememberView = (result?: SearchTarget) => {
+    if (readLocation().route !== 'today') return;
+    const taskmanToday = { filter, searchQuery, activeQueue, sortMode, result };
+    window.history.replaceState({ ...window.history.state, taskmanToday }, '');
+  };
+  const openResult = (result: SearchTarget) => {
+    rememberView(result);
+    onOpenResult(result);
+  };
+  useEffect(() => {
+    // Some mobile browsers throttle history writes. Save the latest text on blur or reload.
+    const input = document.activeElement;
+    const save = () => rememberView(returnResult);
+    if (input?.id !== 'task-search-inline' || !searchQuery) {
+      save();
+      return;
+    }
+    const timer = window.setTimeout(save, 400);
+    input.addEventListener('blur', save);
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.clearTimeout(timer);
+      input.removeEventListener('blur', save);
+      window.removeEventListener('pagehide', save);
+    };
+  }, [filter, searchQuery, activeQueue, sortMode, returnResult]);
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [expandedChecklistIds, setExpandedChecklistIds] = useState<Record<string, boolean>>({});
   const [planningTaskId, setPlanningTaskId] = useState<string | null>(null);
@@ -3052,11 +2961,80 @@ export function TodayPage({
   const [completionFloatFx, setCompletionFloatFx] = useState<CompletionFloatFx | null>(null);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
+  const reorderInFlight = useRef(false);
   const [dragOverTaskId, setDragOverTaskId] = useState<string | null>(null);
   const [removingHistoryEventId, setRemovingHistoryEventId] = useState<string | null>(null);
+  const [studioUndoEventId, setStudioUndoEventId] = useState<string | null>(null);
+  const studioUndoRef = useRef<string | null>(null);
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
-  const completionTimerRef = useRef<number | null>(null);
+  const completingRef = useRef(false);
+  const mountedRef = useRef(false);
+  const loadRequestRef = useRef(0);
+  const [loadError, setLoadError] = useState(false);
   const completionFloatFxTimerRef = useRef<number | null>(null);
+  const [studioCapabilityRetryKey, setStudioCapabilityRetryKey] = useState(0);
+  const { studioAllowData, allowStudioData } = useStudioView();
+  const studioCapability = useRetro3DCapabilities(
+    { honorSaveData: !studioAllowData }, studio3dEnabled, studioCapabilityRetryKey
+  );
+  const [studioReady, setStudioReady] = useState(false);
+  const [studioRuntimeReason, setStudioRuntimeReason] = useState<Retro3DFallbackReason | null>(null);
+  const [studioNativeMode, setStudioNativeMode] = useState<'manual' | 'search' | 'tasks' | 'runtime' | null>(null);
+  const [studioTaskMenu, setStudioTaskMenu] = useState<{
+    taskId: string; pointer: { clientX: number; clientY: number }; completed: boolean;
+  } | null>(null);
+  const [studioTaskDetails, setStudioTaskDetails] = useState<{ taskId: string; planning: boolean } | null>(null);
+  const [studioTaskOperation, setStudioTaskOperation] = useState(false);
+  const studioTaskOperationRef = useRef(false);
+  const studioDomRef = useRef<HTMLDivElement>(null);
+  const studioVisible = studio3dEnabled && studioReady && !studioNativeMode && !loadError
+    && studioCapability.supported && (!loading || tasks.length > 0);
+  const focus = useTaskFocus(tasks, taskStatusById, !loading && !loadError);
+  const studioInteractionBlocked = Boolean(focus.expanded || studioTaskMenu || studioTaskDetails || studioTaskOperation
+    || adding || editingTask || calendarTask || logDateTask || studioUndoEventId
+    || deletingTaskId || loggingTaskId || pendingTaskCompletion);
+
+  useEffect(() => {
+    setStudioTaskMenu(null);
+    setStudioTaskDetails(null);
+  }, [studioVisible, activeQueue, filter, sortMode, searchQuery]);
+  useEffect(() => {
+    const exists = (id: string) => tasks.some((task) => task.id === id && !task.archived);
+    setStudioTaskMenu((current) => current && !exists(current.taskId) ? null : current);
+    setStudioTaskDetails((current) => current && !exists(current.taskId) ? null : current);
+  }, [tasks]);
+
+  useEffect(() => {
+    onStudioVisibilityChange?.(studioVisible);
+  }, [onStudioVisibilityChange, studioVisible]);
+  useEffect(() => () => {
+    onStudioVisibilityChange?.(false);
+  }, [onStudioVisibilityChange]);
+
+  useEffect(() => {
+    setStudioReady(false);
+    setStudioNativeMode(studio3dEnabled && initialView.searchQuery ? 'search' : null);
+    setStudioRuntimeReason(null);
+  }, [studio3dEnabled, initialView]);
+  useEffect(() => {
+    if (!studio3dEnabled || studioNativeMode || loadError || !studioCapability.supported) setStudioReady(false);
+  }, [loadError, studio3dEnabled, studioCapability.supported, studioNativeMode]);
+  useEffect(() => {
+    const native = studioDomRef.current;
+    if (!native) return;
+    const previous = native.inert;
+    native.inert = studioVisible;
+    return () => { native.inert = previous; };
+  }, [studioVisible]);
+  useEffect(() => {
+    if (studioNativeMode !== 'search' && studioNativeMode !== 'tasks') return;
+    if (studioNativeMode === 'search' && returnResult) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (studioNativeMode === 'search') document.getElementById('task-search-inline')?.focus();
+      else studioDomRef.current?.querySelector<HTMLElement>('[data-studio-native-handoff]')?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [studioNativeMode, returnResult]);
 
   const logStorageCounts = async (tasksData: Task[], eventsData: LedgerEvent[]) => {
     if (!DEBUG_COUNTS) return;
@@ -3123,78 +3101,66 @@ export function TodayPage({
   };
 
   const load = async () => {
-    setLoading(true);
-    const [
-      t,
-      balance,
-      eventsData,
-      rewardsData,
-      projectsData,
-      pinned,
-      stats,
-      storedNotes,
-      skillsNotes,
-      balanceWheel
-    ] = await Promise.all([
-      listTasks(),
-      getXpBalance(),
-      listEvents(),
-      db.rewards.toArray(),
-      listProjects(),
-      getAppMetaValue<string[]>(PINNED_REWARDS_META_KEY),
-      getAppMetaValue<SkillsStatsState>(SKILLS_STATS_META_KEY),
-      getAppMetaValue<AppSearchNotesPayload | AppSearchNoteEntry[]>(NOTES_META_KEY),
-      getAppMetaValue<SkillsNotesState>(SKILLS_NOTES_META_KEY),
-      getAppMetaValue<BalanceWheelState>(BALANCE_WHEEL_META_KEY)
-    ]);
-    const normalizedPins = Array.isArray(pinned)
-      ? pinned.filter((id): id is string => typeof id === 'string')
-      : [];
-    const today = new Date();
-    const tasksById = new Map(t.map((task) => [task.id, task]));
-    const latestByTaskIdToday = new Map<string, LedgerEvent>();
-    for (const event of eventsData) {
-      if (event.kind !== 'task' || !event.taskId) continue;
-      const task = tasksById.get(event.taskId);
-      if (!task) continue;
-      const eventTime = parseEventTimestamp(event.createdAt);
-      if (Number.isNaN(eventTime)) continue;
-      const eventDate = new Date(eventTime);
-      if (!isSameLocalDate(eventDate, today)) continue;
-      const existingToday = latestByTaskIdToday.get(event.taskId);
-      const existingTodayTime = existingToday
-        ? parseEventTimestamp(existingToday.createdAt)
-        : NaN;
-      if (!existingToday || Number.isNaN(existingTodayTime) || existingTodayTime < eventTime) {
-        latestByTaskIdToday.set(event.taskId, event);
-      }
+    const requestId = ++loadRequestRef.current;
+    if (!tasks.length) setLoading(true);
+    try {
+      const [
+        t,
+        eventsData,
+        rewardsData,
+        projectsData,
+        pinned,
+        stats,
+        storedNotes,
+        skillsNotes,
+        balanceWheel
+      ] = await Promise.all([
+        listTasks(),
+        listEvents(),
+        db.rewards.toArray(),
+        listProjects(),
+        readPinnedRewards(),
+        getAppMetaValue<SkillsStatsState>(SKILLS_STATS_META_KEY),
+        getAppMetaValue<AppSearchNotesPayload | AppSearchNoteEntry[]>(NOTES_META_KEY),
+        getAppMetaValue<SkillsNotesState>(SKILLS_NOTES_META_KEY),
+        getAppMetaValue<BalanceWheelState>(BALANCE_WHEEL_META_KEY)
+      ]);
+      if (!mountedRef.current || requestId !== loadRequestRef.current) return;
+      setTasks(t);
+      setLedgerEvents(eventsData);
+      setRewards(rewardsData);
+      setProjects(projectsData);
+      setPinnedRewardIds(pinned);
+      setSkillOptions(buildSkillOptions(locale, stats));
+      setAppNotes(normalizeAppSearchNotes(storedNotes).map(note => getLocalizedNoteDisplay(note, locale)));
+      setSkillSearchItems(buildSkillSearchItems(locale, stats, skillsNotes, balanceWheel));
+      setXp(computeXpBalance(eventsData));
+      setLoadError(false);
+      void logStorageCounts(t, eventsData);
+    } catch {
+      if (mountedRef.current && requestId === loadRequestRef.current) setLoadError(true);
+    } finally {
+      if (mountedRef.current && requestId === loadRequestRef.current) setLoading(false);
     }
-    let earnedToday = 0;
-    for (const event of latestByTaskIdToday.values()) {
-      if (isUndoEvent(event)) continue;
-      earnedToday += event.deltaXp;
-    }
-    const completedToday = getCompletedTodayTaskIds(t, eventsData, today);
-    const nextStatusById = buildTaskStatusById(t, eventsData, today);
-    setTasks(t);
-    setLedgerEvents(eventsData);
-    setRewards(rewardsData);
-    setProjects(projectsData);
-    setPinnedRewardIds(normalizedPins);
-    setSkillOptions(buildSkillOptions(stats));
-    setAppNotes(normalizeAppSearchNotes(storedNotes));
-    setSkillSearchItems(buildSkillSearchItems(stats, skillsNotes, balanceWheel));
-    setXp(balance);
-    setDailyXp(earnedToday);
-    setTaskStatusById(nextStatusById);
-    setCompletedTodayCount(completedToday.size);
-    setLoading(false);
-    void logStorageCounts(t, eventsData);
   };
 
+  const loadRef = useRef(load);
+  loadRef.current = load;
   useEffect(() => {
-    load();
-  }, []);
+    mountedRef.current = true;
+    void loadRef.current();
+    const refresh = () => {
+      if (document.visibilityState !== 'hidden') void loadRef.current();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      mountedRef.current = false;
+      loadRequestRef.current += 1;
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [locale]);
 
   useEffect(() => {
     setPlanningTaskId(null);
@@ -3231,9 +3197,6 @@ export function TodayPage({
 
   useEffect(() => {
     return () => {
-      if (completionTimerRef.current !== null) {
-        window.clearTimeout(completionTimerRef.current);
-      }
       if (completionFloatFxTimerRef.current !== null) {
         window.clearTimeout(completionFloatFxTimerRef.current);
       }
@@ -3241,10 +3204,6 @@ export function TodayPage({
   }, []);
 
   const sortedTasks = useMemo(() => {
-    const getManualSortValue = (task: Task) =>
-      typeof task.sortOrder === 'number'
-        ? task.sortOrder
-        : Date.parse(task.createdAt ?? '') || 0;
     const getRaritySortValue = (task: Task) => RARITY_SORT_ORDER[task.rarity] ?? 0;
     const getCreatedSortValue = (task: Task) => Date.parse(task.createdAt ?? '') || 0;
     return [...tasks].sort((a, b) => {
@@ -3256,26 +3215,13 @@ export function TodayPage({
         const createdDelta = getCreatedSortValue(b) - getCreatedSortValue(a);
         if (createdDelta !== 0) return createdDelta;
       }
-      return getManualSortValue(b) - getManualSortValue(a);
+      return getTaskSortValue(b) - getTaskSortValue(a);
     });
   }, [sortMode, tasks]);
-
-  const rewardsById = useMemo(
-    () => new Map(rewards.map((reward) => [reward.id, reward])),
-    [rewards]
-  );
 
   const projectsById = useMemo(
     () => new Map(projects.map((project) => [project.id, project])),
     [projects]
-  );
-
-  const pinnedRewards = useMemo(
-    () =>
-      pinnedRewardIds
-        .map((rewardId) => rewardsById.get(rewardId))
-        .filter((reward): reward is Reward => Boolean(reward)),
-    [pinnedRewardIds, rewardsById]
   );
 
   const pendingTasks = useMemo(() => {
@@ -3305,25 +3251,25 @@ export function TodayPage({
   );
 
   const surfacedTodayTaskIds = useMemo(() => {
-    const now = new Date();
+    const now = referenceDate;
     return new Set(
       pendingTasks
         .filter((task) => shouldSurfaceTaskInToday(task, now))
         .map((task) => task.id)
     );
-  }, [pendingTasks]);
+  }, [pendingTasks, referenceDate]);
 
   const surfacedDueSoonTaskIds = useMemo(() => {
-    const now = new Date();
+    const now = referenceDate;
     return new Set(
       pendingTasks
         .filter((task) => !surfacedTodayTaskIds.has(task.id) && shouldSurfaceTaskDueSoon(task, now))
         .map((task) => task.id)
     );
-  }, [pendingTasks, surfacedTodayTaskIds]);
+  }, [pendingTasks, surfacedTodayTaskIds, referenceDate]);
 
   const dueSoonTasks = useMemo(() => {
-    const now = new Date();
+    const now = referenceDate;
     return pendingTasks
       .filter((task) => surfacedDueSoonTaskIds.has(task.id))
       .sort((left, right) => {
@@ -3331,16 +3277,16 @@ export function TodayPage({
         const rightDeadline = getNextDeadlineDate(right, now)?.getTime() ?? Number.POSITIVE_INFINITY;
         return leftDeadline - rightDeadline;
       });
-  }, [pendingTasks, surfacedDueSoonTaskIds]);
+  }, [pendingTasks, surfacedDueSoonTaskIds, referenceDate]);
 
   const todayTasks = useMemo(() => {
-    const now = new Date();
+    const now = referenceDate;
     return pendingTasks.filter(
       (task) =>
         (task.bucket === 'today' || surfacedTodayTaskIds.has(task.id)) &&
         isTaskAllowedInTodayFlow(task, now)
     );
-  }, [pendingTasks, surfacedTodayTaskIds]);
+  }, [pendingTasks, surfacedTodayTaskIds, referenceDate]);
 
   const inboxTasks = useMemo(
     () =>
@@ -3386,6 +3332,7 @@ export function TodayPage({
       task.comment ?? '',
       task.completionReward ?? '',
       task.projectId ? projectsById.get(task.projectId)?.title ?? '' : '',
+      ...(task.checklist ?? []).map(item => item.text),
       ...(Array.isArray(task.skillTags) ? task.skillTags : [])
     ]
       .join(' ')
@@ -3429,96 +3376,28 @@ export function TodayPage({
   );
 
   const completedTodayEntries = useMemo<CompletedTodayEntry[]>(() => {
-    const today = new Date();
-    const taskById = new Map(tasks.map((task) => [task.id, task]));
-    const latestTodayEventByTaskId = new Map<string, LedgerEvent>();
+    const time = dateLabelFormatter(locale, false);
+    return todayCompletions.map(entry => ({
+      ...entry, completedAtLabel: time.format(entry.occurredAt)
+    }));
+  }, [todayCompletions, locale]);
 
-    for (const event of ledgerEvents) {
-      if (event.kind !== 'task' || !event.taskId) continue;
-      const eventTime = parseEventTimestamp(event.createdAt);
-      if (Number.isNaN(eventTime)) continue;
-      const eventDate = new Date(eventTime);
-      if (!isSameLocalDate(eventDate, today)) continue;
-
-      const existing = latestTodayEventByTaskId.get(event.taskId);
-      const existingTime = existing ? parseEventTimestamp(existing.createdAt) : NaN;
-      if (!existing || Number.isNaN(existingTime) || existingTime < eventTime) {
-        latestTodayEventByTaskId.set(event.taskId, event);
-      }
-    }
-
-    return Array.from(latestTodayEventByTaskId.entries())
-      .filter(([, event]) => !isUndoEvent(event) && isDoneEvent(event))
-      .map(([taskId, event]) => {
-        const task = taskById.get(taskId);
-        if (!task) return null;
-        const occurredAt = parseEventTimestamp(event.createdAt);
-        return {
-          task,
-          eventId: event.id,
-          occurredAt,
-          completedAtLabel: formatTimeOfDay(event.createdAt, locale) ?? '',
-          xpDelta: Math.max(0, Math.trunc(event.deltaXp))
-        };
-      })
-      .filter((entry): entry is CompletedTodayEntry => Boolean(entry))
-      .sort((left, right) => right.occurredAt - left.occurredAt);
-  }, [ledgerEvents, locale, tasks]);
-
-  const visibleCompletedTodayEntries = useMemo(
-    () => completedTodayEntries.filter((entry) => matchesTaskControls(entry.task)),
-    [completedTodayEntries, filter, normalizedSearchQuery]
-  );
-
-  const completedHistoryEntries = useMemo<CompletedHistoryEntry[]>(() => {
-    const today = new Date();
-    const taskById = new Map(tasks.map((task) => [task.id, task]));
-    const latestByTaskPeriod = new Map<
-      string,
-      { task: Task; event: LedgerEvent; occurredAt: number; periodKey: string }
-    >();
-
-    for (const event of ledgerEvents) {
-      if (event.kind !== 'task' || !event.taskId) continue;
-      const task = taskById.get(event.taskId);
-      if (!task) continue;
-      const occurredAt = parseEventTimestamp(event.createdAt);
-      if (Number.isNaN(occurredAt)) continue;
-      const eventDate = new Date(occurredAt);
-      const periodKey = getTaskPeriodKey(task, eventDate);
-      const compositeKey = `${task.id}::${periodKey}`;
-      const existing = latestByTaskPeriod.get(compositeKey);
-      if (!existing || existing.occurredAt < occurredAt) {
-        latestByTaskPeriod.set(compositeKey, { task, event, occurredAt, periodKey });
-      }
-    }
-
-    return Array.from(latestByTaskPeriod.values())
-      .filter(({ event, occurredAt }) => {
-        if (isUndoEvent(event) || isMissedEvent(event)) return false;
-        if (event.deltaXp <= 0) return false;
-        return !isSameLocalDate(new Date(occurredAt), today);
-      })
-      .map(({ task, event, occurredAt, periodKey }) => ({
-        task,
-        eventId: event.id,
-        periodKey,
-        occurredAt,
-        completedAtLabel: formatDeadline(event.createdAt, locale) ?? '',
-        xpDelta: Math.max(0, Math.trunc(event.deltaXp))
-      }))
-      .sort((left, right) => right.occurredAt - left.occurredAt);
-  }, [ledgerEvents, locale, tasks]);
-
-  const filteredCompletedHistoryEntries = useMemo(
-    () => completedHistoryEntries.filter((entry) => matchesTaskControls(entry.task)),
-    [completedHistoryEntries, filter, normalizedSearchQuery]
-  );
-
-  const visibleCompletedHistoryEntries = useMemo(
-    () => filteredCompletedHistoryEntries.slice(0, 100),
-    [filteredCompletedHistoryEntries]
-  );
+  // A task can have thousands of history records. Match its text once per query.
+  const matchingIds = useMemo(() => !searchActive && !filtersActive ? null
+    : new Set(tasks.filter(matchesTaskControls).map(task => task.id)),
+    [tasks, projectsById, filter, normalizedSearchQuery]);
+  const visibleCompletedTodayEntries = useMemo(() => matchingIds
+    ? completedTodayEntries.filter(entry => matchingIds.has(entry.task.id)) : completedTodayEntries,
+    [completedTodayEntries, matchingIds]);
+  const filteredCompletedHistoryEntries = useMemo(() => matchingIds
+    ? completedHistoryEntries.filter(entry => matchingIds.has(entry.task.id)) : completedHistoryEntries,
+    [completedHistoryEntries, matchingIds]);
+  const visibleCompletedHistoryEntries = useMemo(() => {
+    const date = dateLabelFormatter(locale, true);
+    return filteredCompletedHistoryEntries.slice(0, 100).map(entry => ({
+      ...entry, completedAtLabel: date.format(entry.occurredAt)
+    }));
+  }, [filteredCompletedHistoryEntries, locale]);
 
   const matchesAppSearchText = (values: unknown[]) => {
     if (!searchActive) return true;
@@ -3535,58 +3414,18 @@ export function TodayPage({
 
   const skillSearchResults = searchActive
     ? skillSearchItems.filter((item) =>
-        matchesAppSearchText([item.title, item.note, item.kind, item.value])
+        matchesAppSearchText([item.title, item.note, item.kind, copy.searchResultKinds[item.kind], item.value])
       )
     : [];
 
-  const quotaStatusByTaskId = useMemo(() => {
-    const result = new Map<
-      string,
-      { done: number; count: number; percent: number; reached: boolean; per: 'week' | 'month' }
-    >();
-    const now = new Date();
-    const weekStart = startOfLocalWeek(now);
-    const weekEnd = new Date(weekStart);
-    weekEnd.setDate(weekEnd.getDate() + 7);
-    const monthStart = startOfLocalMonth(now);
-    const monthEnd = new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 1);
-    const weekCounts = new Map<string, number>();
-    const monthCounts = new Map<string, number>();
-    for (const event of ledgerEvents) {
-      if (event.kind !== 'task' || !event.taskId) continue;
-      if (!isDoneEvent(event)) continue;
-      const eventTime = parseEventTimestamp(event.createdAt);
-      if (Number.isNaN(eventTime)) continue;
-      if (eventTime >= weekStart.getTime() && eventTime < weekEnd.getTime()) {
-        weekCounts.set(event.taskId, (weekCounts.get(event.taskId) ?? 0) + 1);
-      }
-      if (eventTime >= monthStart.getTime() && eventTime < monthEnd.getTime()) {
-        monthCounts.set(event.taskId, (monthCounts.get(event.taskId) ?? 0) + 1);
-      }
-    }
-    for (const task of tasks) {
-      if (!task.quota) continue;
-      const quotaCount = Math.max(1, Math.trunc(task.quota.count));
-      const done =
-        task.quota.per === 'week'
-          ? weekCounts.get(task.id) ?? 0
-          : monthCounts.get(task.id) ?? 0;
-      const percent = clampPercent((done / quotaCount) * 100);
-      result.set(task.id, {
-        done,
-        count: quotaCount,
-        percent,
-        reached: done >= quotaCount,
-        per: task.quota.per
-      });
-    }
-    return result;
-  }, [ledgerEvents, tasks]);
+  const quotaStatusByTaskId = useMemo(
+    () => getTaskQuotaProgress(tasks, ledgerEvents, day),
+    [tasks, ledgerEvents, day]
+  );
 
   const dailyTaskStreakById = useMemo(() => {
     const result = new Map<string, StreakState>();
     const eventsByTaskId = new Map<string, LedgerEvent[]>();
-    const referenceDate = new Date();
 
     for (const event of ledgerEvents) {
       if (event.kind !== 'task' || !event.taskId) continue;
@@ -3602,21 +3441,27 @@ export function TodayPage({
       if (task.periodicity !== 'daily') continue;
       result.set(
         task.id,
-        computeTaskDailyStreak(eventsByTaskId.get(task.id) ?? [], task.id, referenceDate)
+        computeTaskDailyStreak(eventsByTaskId.get(task.id) ?? [], task.id, day)
       );
     }
 
     return result;
-  }, [ledgerEvents, tasks]);
+  }, [ledgerEvents, tasks, day]);
 
   const statsTodayCount = todayTasks.length;
   const statsDueSoonCount = dueSoonTasks.length;
   const statsOverdueCount = overdueTasks.length;
-  const statsRemainingCount = statsTodayCount + statsDueSoonCount;
+  const todayOverviewStats = deriveTodayOverviewStats({
+    completedTodayCount,
+    todayPendingCount: statsTodayCount,
+    dueSoonCount: statsDueSoonCount,
+    overdueCount: statsOverdueCount
+  });
+  const statsRemainingCount = todayOverviewStats.progressRemainingCount;
   const statsInboxCount = inboxTasks.length;
   const statsXpBalance = xp;
   const queueCounts: Record<TodayQueueTab, number> = {
-    today: statsTodayCount + statsDueSoonCount,
+    today: todayOverviewStats.displayedTodayQueueCount,
     inbox: statsInboxCount,
     next: nextTasks.length,
     backlog: backlogTasks.length
@@ -3627,11 +3472,11 @@ export function TodayPage({
   );
   const nextPreviewTasks = useMemo(() => visibleNextTasks.slice(0, 3), [visibleNextTasks]);
   const hasSearchOrFilters = searchActive || filtersActive;
-  const isFirstUseEmpty =
-    !loading &&
-    tasks.length === 0 &&
-    completedTasks.length === 0 &&
-    missedTasks.length === 0;
+  const gettingStarted = !loading && !loadError && !hasSearchOrFilters && activeQueue === 'today'
+    && !ledgerEvents.length && !rewards.length && !projects.length;
+  const firstRun = gettingStarted && !tasks.length;
+  const showFirstTask = gettingStarted && tasks.length === 1 && visibleTodayTasks.length === 1
+    && !instrumentHorizontalLayout && !studio3dEnabled;
   const isTodayDoneForNow =
     !loading &&
     !hasSearchOrFilters &&
@@ -3639,14 +3484,11 @@ export function TodayPage({
     visibleDueSoonTasks.length === 0 &&
     visibleTodayTasks.length === 0 &&
     nextTasks.length > 0;
-  const nextReward = useMemo(() => {
-    const rewardPool = (pinnedRewards.length > 0 ? pinnedRewards : rewards).filter(
-      (reward) => reward.cost > 0
-    );
-    if (rewardPool.length === 0) return null;
-    const sortedRewards = [...rewardPool].sort((left, right) => left.cost - right.cost);
-    return sortedRewards.find((reward) => reward.cost > xp) ?? sortedRewards[sortedRewards.length - 1];
-  }, [pinnedRewards, rewards, xp]);
+  const rewardStatuses = useRewardStatuses(rewards, ledgerEvents, xp);
+  const nextReward = useMemo(
+    () => nextRewardGoal(rewards, pinnedRewardIds, rewardStatuses),
+    [rewards, pinnedRewardIds, rewardStatuses]
+  );
 
   useEffect(() => {
     if (!DEBUG_COUNTS) return;
@@ -3699,16 +3541,26 @@ export function TodayPage({
     filter
   ]);
 
+  const { showTaskNotice, onTaskSaved, noticeProps } = useTaskNotice(load, () => setCompletionFeedback(null));
+
   const logTask = async (task: Task, missed: boolean, occurredAt = Date.now()) => {
     setLoggingTaskId(task.id);
     try {
       const result = await logTaskEvent(task, missed ? 'TASK_MISSED' : 'TASK_DONE', occurredAt);
+      if (!mountedRef.current) return result;
+      if (result.applied) {
+        showTaskNotice(null);
+        setCompletionFeedback(null);
+      }
       await load();
-      if (!missed) {
+      if (!mountedRef.current) return result;
+      if (!missed && result.applied) {
         emitElegantSound({ type: 'complete' });
         const completionReward = getCompletionRewardText(task);
         setCompletionFeedback({
           id: result.projectBonus?.eventId ?? result.event.id,
+          taskId: task.id,
+          completionEventId: result.event.id,
           message: result.projectBonus
             ? copy.completionFeedbackProject
             : copy.completionFeedbackTask(task.title),
@@ -3721,6 +3573,7 @@ export function TodayPage({
           xpDelta: result.projectBonus?.bonusXp ?? Math.max(0, result.event.deltaXp)
         });
       }
+      return result;
     } catch (error) {
       if (!missed) {
         emitPetEvent({ type: 'operation-failed' });
@@ -3728,19 +3581,29 @@ export function TodayPage({
       await showAppAlert(
         missed ? copy.unableMarkMissed : copy.unableCompleteTask
       );
-      await load();
+      if (mountedRef.current) await load();
     } finally {
-      setLoggingTaskId(null);
+      if (mountedRef.current) setLoggingTaskId(null);
     }
   };
 
-  const triggerTaskCompletion = (task: Task, origin?: { x: number; y: number }) => {
-    if (pendingTaskCompletion || loggingTaskId) return;
+  const triggerTaskCompletion = async (task: Task, origin?: { x: number; y: number }) => {
+    if (completingRef.current || loggingTaskId) return;
+    completingRef.current = true;
     setPlanningTaskId(null);
     setPendingTaskCompletion({
       taskId: task.id
     });
-    const xpDelta = Math.max(0, xpForTask(task));
+    // Commit immediately. Navigation may stop visuals, but cannot cancel this write.
+    let result: Awaited<ReturnType<typeof logTask>>;
+    try {
+      result = await logTask(task, false);
+    } finally {
+      completingRef.current = false;
+      if (mountedRef.current) setPendingTaskCompletion(null);
+    }
+    if (!mountedRef.current || !result?.applied) return;
+    const xpDelta = Math.max(0, result.event.deltaXp);
     if (xpDelta > 0) {
       const fallbackOrigin = {
         x: typeof window !== 'undefined' ? window.innerWidth / 2 : 0,
@@ -3764,15 +3627,6 @@ export function TodayPage({
     if (!prefersReducedMotion() && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate(18);
     }
-    const delayMs = prefersReducedMotion() ? 0 : COMPLETION_CARD_ANIMATION_MS;
-    completionTimerRef.current = window.setTimeout(async () => {
-      completionTimerRef.current = null;
-      try {
-        await logTask(task, false);
-      } finally {
-        setPendingTaskCompletion((current) => (current?.taskId === task.id ? null : current));
-      }
-    }, delayMs);
   };
 
   const openLogDateModal = (task: Task) => {
@@ -3784,7 +3638,7 @@ export function TodayPage({
   const confirmLogDate = async () => {
     if (!logDateTask) return;
     const occurredAt = parseLocalDateTime(logDateValue);
-    if (!occurredAt) {
+    if (!occurredAt || occurredAt.getTime() > Date.now()) {
       await showAppAlert(copy.invalidEventDate);
       return;
     }
@@ -3798,6 +3652,8 @@ export function TodayPage({
     setLoggingTaskId(task.id);
     try {
       await logTaskEvent(task, 'TASK_UNDO', Date.now(), { reversesEventId: entry.eventId });
+      showTaskNotice(null);
+      setCompletionFeedback(null);
       await load();
       emitElegantSound({ type: 'undo' });
     } catch (error) {
@@ -3818,6 +3674,8 @@ export function TodayPage({
     setRemovingHistoryEventId(entry.eventId);
     try {
       await deleteEvent(entry.eventId);
+      showTaskNotice(null);
+      setCompletionFeedback(null);
       await load();
     } catch (error) {
       await showAppAlert(copy.unableRemoveHistory);
@@ -3841,27 +3699,30 @@ export function TodayPage({
     blurActiveElement();
     setDeletingTaskId(task.id);
     try {
-      await deleteTask(task.id);
-      try {
-        await addEvent({
-          id: generateId(),
-          kind: 'adjustment',
-          taskId: task.id,
-          deltaXp: 0,
-          createdAt: new Date().toISOString(),
-          note: 'TASK_DELETE',
-          meta: { eventType: 'TASK_DELETE', refId: task.id, title: task.title }
-        });
-      } catch (error) {
-        await showAppAlert(copy.taskDeletedLedgerFailed);
-      }
+      const undo = await deleteTask(task);
+      showTaskNotice({ kind: 'deleted', undo });
       await load();
       emitElegantSound({ type: 'remove' });
     } catch (error) {
-      await showAppAlert(copy.failedDeleteTask);
+      await showAppAlert(error instanceof TaskConflictError ? copy.taskConflict : copy.failedDeleteTask);
+      await load();
     } finally {
       setDeletingTaskId(null);
       restoreWindowScroll(scrollSnapshot);
+    }
+  };
+
+  const saveTaskFields = async (task: Task, changes: TaskChanges, failure: string) => {
+    const optimistic = { ...task, ...changes };
+    setTasks((prev) => prev.map((item) => item.id === task.id ? optimistic : item));
+    try {
+      const { saved: [saved], undo } = await updateTaskFields([{ expected: task, changes }]);
+      showTaskNotice({ kind: changes.bucket ? 'moved' : changes.checklist ? 'checklist' : 'progress', undo });
+      // A second input event may already have queued another optimistic change.
+      setTasks((prev) => prev.map((item) => item === optimistic ? saved : item));
+    } catch (error) {
+      await showAppAlert(error instanceof TaskConflictError ? copy.taskConflict : failure);
+      await load();
     }
   };
 
@@ -3869,14 +3730,7 @@ export function TodayPage({
     const normalized = normalizeProgressValue(value);
     const current = normalizeProgressValue(task.progressValue ?? 0);
     if (normalized === current) return;
-    const nextTask = { ...task, progressEnabled: true, progressValue: normalized };
-    setTasks((prev) => prev.map((item) => (item.id === task.id ? nextTask : item)));
-    try {
-      await updateTask(nextTask);
-    } catch (error) {
-      await showAppAlert(copy.failedUpdateProgress);
-      await load();
-    }
+    await saveTaskFields(task, { progressEnabled: true, progressValue: normalized }, copy.failedUpdateProgress);
   };
 
   const toggleChecklistItem = async (task: Task, itemId: string) => {
@@ -3886,14 +3740,7 @@ export function TodayPage({
     const nextChecklist = checklist.map((item) =>
       item.id === itemId ? { ...item, done: !item.done } : item
     );
-    const nextTask = { ...task, checklist: nextChecklist };
-    setTasks((prev) => prev.map((item) => (item.id === task.id ? nextTask : item)));
-    try {
-      await updateTask(nextTask);
-    } catch (error) {
-      await showAppAlert(copy.failedUpdateChecklist);
-      await load();
-    }
+    await saveTaskFields(task, { checklist: nextChecklist }, copy.failedUpdateChecklist);
   };
 
   const downloadCalendar = (task: Task, due: Date) => {
@@ -3951,41 +3798,23 @@ export function TodayPage({
     targetId: string,
     nextSourceBucket?: TaskBucket
   ) => {
-    const sourceIndex = scopeTasks.findIndex((task) => task.id === sourceId);
-    const targetIndex = scopeTasks.findIndex((task) => task.id === targetId);
-    if (sourceIndex === -1 || targetIndex === -1) return;
-    if (sourceIndex === targetIndex) return;
-
-    const reordered = [...scopeTasks];
-    const [moved] = reordered.splice(sourceIndex, 1);
-    reordered.splice(targetIndex, 0, moved);
-
-    const maxSortValue = reordered.reduce((maxValue, task) => {
-      const taskSortValue =
-        typeof task.sortOrder === 'number' ? task.sortOrder : Date.parse(task.createdAt ?? '') || 0;
-      return Math.max(maxValue, taskSortValue);
-    }, Date.now());
-    const base = maxSortValue + reordered.length;
-    const reorderedWithSort = reordered.map((task, index) => ({
-      ...task,
-      bucket:
-        task.id === sourceId && nextSourceBucket && task.bucket !== nextSourceBucket
-          ? nextSourceBucket
-          : task.bucket,
-      sortOrder: base - index
-    }));
-    const updatedMap = new Map(reorderedWithSort.map((task) => [task.id, task]));
-
-    setTasks((prev) => prev.map((task) => updatedMap.get(task.id) ?? task));
+    if (!canUseManualReorder || reorderInFlight.current) return;
+    const updates = buildTaskReorder(scopeTasks, sourceId, targetId, nextSourceBucket);
+    if (updates.length === 0) return;
+    reorderInFlight.current = true;
     setDraggingTaskId(null);
     setDragOverTaskId(null);
 
     try {
-      await Promise.all(reorderedWithSort.map((task) => updateTask(task)));
-      await load();
+      const { saved, undo } = await updateTaskFields(updates);
+      const byId = new Map(saved.map(task => [task.id, task]));
+      setTasks(prev => prev.map(task => byId.get(task.id) ?? task));
+      showTaskNotice({ kind: 'reordered', undo });
     } catch (error) {
-      await showAppAlert(copy.failedReorderTasks);
+      await showAppAlert(error instanceof TaskConflictError ? copy.taskConflict : copy.failedReorderTasks);
       await load();
+    } finally {
+      reorderInFlight.current = false;
     }
   };
 
@@ -4069,29 +3898,29 @@ export function TodayPage({
       setPlanningTaskId(null);
       return;
     }
-    const nextTask = { ...task, bucket };
-    setTasks((prev) => prev.map((item) => (item.id === task.id ? nextTask : item)));
     setPlanningTaskId(null);
-    try {
-      await updateTask(nextTask);
-    } catch (error) {
-      await showAppAlert(copy.unableMoveTask);
-      await load();
-    }
+    await saveTaskFields(task, { bucket }, copy.unableMoveTask);
   };
 
   const toggleExpandedTask = (taskId: string) => {
     setExpandedTaskId((prev) => (prev === taskId ? null : taskId));
   };
 
-  const reorderableTodayTasks = useMemo(() => visibleTodayTasks, [visibleTodayTasks]);
-
-  const reorderableQueueTasks = useMemo(() => {
-    if (activeQueue === 'inbox') return visibleInboxTasks;
-    if (activeQueue === 'next') return visibleNextTasks;
-    if (activeQueue === 'backlog') return visibleBacklogTasks;
-    return [];
-  }, [activeQueue, visibleInboxTasks, visibleNextTasks, visibleBacklogTasks]);
+  const currentQueueTasks =
+    activeQueue === 'inbox'
+      ? visibleInboxTasks
+      : activeQueue === 'next'
+      ? visibleNextTasks
+      : visibleBacklogTasks;
+  const reorderScopeTasks = activeQueue === 'today' ? visibleTodayTasks : currentQueueTasks;
+  const moveTargets = useMemo(
+    () => getTaskMoveTargets(canUseManualReorder ? reorderScopeTasks : []),
+    [canUseManualReorder, reorderScopeTasks]
+  );
+  const moveTaskInQueue = async (task: Task, direction: keyof TaskMoveTargets) => {
+    const targetId = moveTargets.get(task.id)?.[direction];
+    if (targetId) await reorderTasksInScope(reorderScopeTasks, task.id, targetId);
+  };
 
   const renderExecutionCard = (
     task: Task,
@@ -4099,19 +3928,14 @@ export function TodayPage({
     displayPosition: number,
     overdue = false
   ) => {
-    const reorderScopeTasks =
-      queue === 'today' ? reorderableTodayTasks : activeQueue === queue ? reorderableQueueTasks : [];
     const sourceReorderBucket = queue === 'today' ? 'today' : undefined;
-    const dragEnabled =
-      canUseManualReorder &&
-      !overdue &&
-      reorderScopeTasks.length > 1 &&
-      reorderScopeTasks.some((scopeTask) => scopeTask.id === task.id);
+    const targets = !overdue && queue === activeQueue ? moveTargets.get(task.id) : undefined;
 
     return (
       <ExecutionTaskCard
         key={`${queue}-${task.id}`}
         task={task}
+        query={normalizedSearchQuery}
         queue={queue}
         projectLabel={task.projectId ? projectsById.get(task.projectId)?.title : undefined}
         displayPosition={displayPosition}
@@ -4145,12 +3969,15 @@ export function TodayPage({
         }}
         onLogAtDate={openLogDateModal}
         onAddToCalendar={addToCalendar}
+        onFocusTask={focus.open}
         onProgressChange={(nextTask, value) => {
           void updateTaskProgress(nextTask, value);
         }}
         onChecklistItemToggle={(nextTask, itemId) => {
           void toggleChecklistItem(nextTask, itemId);
         }}
+        moveTargets={targets}
+        onReorder={moveTaskInQueue}
         onDragStart={handleDragStart}
         onDragOver={(event, taskId) => {
           handleDragOver(reorderScopeTasks, event, taskId);
@@ -4159,7 +3986,7 @@ export function TodayPage({
           void handleDrop(reorderScopeTasks, event, taskId, sourceReorderBucket);
         }}
         onDragEnd={handleDragEnd}
-        dragEnabled={dragEnabled}
+        dragEnabled={Boolean(targets)}
         dragging={draggingTaskId === task.id}
         dragOver={dragOverTaskId === task.id && draggingTaskId !== task.id}
       />
@@ -4183,11 +4010,8 @@ export function TodayPage({
     </section>
   );
 
-  const todayLoopTotalCount = completedTodayCount + statsRemainingCount + statsOverdueCount;
-  const dayProgressPercent =
-    todayLoopTotalCount > 0
-      ? Math.round((completedTodayCount / todayLoopTotalCount) * 100)
-      : 0;
+  const todayLoopTotalCount = todayOverviewStats.progressTotalCount;
+  const dayProgressPercent = todayOverviewStats.progressPercent;
   const dayProgressAsset =
     dayProgressPercent <= 25
       ? dayRing25
@@ -4222,12 +4046,6 @@ export function TodayPage({
       />
     ) : null;
 
-  const currentQueueTasks =
-    activeQueue === 'inbox'
-      ? visibleInboxTasks
-      : activeQueue === 'next'
-      ? visibleNextTasks
-      : visibleBacklogTasks;
   const [positionedOverdueTasks, positionedDueSoonTasks, positionedTodayTasks] =
     enumerateDisplayGroups([visibleOverdueTasks, visibleDueSoonTasks, visibleTodayTasks]);
   const [positionedCurrentQueueTasks] = enumerateDisplayGroups([currentQueueTasks]);
@@ -4293,6 +4111,150 @@ export function TodayPage({
 
   const systemTaskTotalCount = actionableTasks.length;
   const secondaryQueueSummary = `${copy.dueSoon} ${statsDueSoonCount} · ${copy.total} ${systemTaskTotalCount} · ${copy.queueSystemLabels.inbox} ${statsInboxCount} · ${copy.queueSystemLabels.next} ${nextTasks.length} · ${copy.queueSystemLabels.backlog} ${backlogTasks.length}`;
+
+  const studioVisibleTasks = activeQueue === 'today'
+    ? [...visibleOverdueTasks, ...visibleDueSoonTasks, ...visibleTodayTasks]
+    : currentQueueTasks;
+  const studioBinding = studio3dEnabled ? buildStudioMainBinding({
+    dateLabel: formatTodayHeroDate(locale),
+    activeQueue,
+    queueLabels: copy.queueLabels,
+    periodicityLabels: copy.periodicityLabels,
+    queueCounts,
+    overview: todayOverviewStats,
+    completedTodayCount,
+    dailyXp,
+    xpBalance: statsXpBalance,
+    visibleTasks: searchActive ? searchTaskGroups.flatMap((group) => group.tasks) : studioVisibleTasks,
+    completedToday: visibleCompletedTodayEntries,
+    completedHistory: visibleCompletedHistoryEntries,
+    remainingDayTasks: [...overdueTasks, ...todayTasks],
+    projectsById,
+    nextReward,
+    pendingTaskId: pendingTaskCompletion?.taskId,
+    loggingTaskId,
+    deletingTaskId,
+    undoEventId: studioUndoEventId ?? removingHistoryEventId,
+    selectedTaskId: editingTask?.id,
+    loading
+  }) : null;
+  const openStudioGlobalSearch = () => {
+    // Keep all of main's notes, skills and completed-history search results.
+    // This is an explicit handoff, never a mode switch while the user types.
+    setStudioReady(false);
+    setStudioNativeMode('search');
+  };
+  const openStudioNativeTasks = () => {
+    // Reuse the complete native task workspace: checklist/progress, planning,
+    // ordering, dates, missed/delete actions and chronological history.
+    setShowCompletedToday(true);
+    setShowCompletedHistory(true);
+    setStudioReady(false);
+    setStudioNativeMode('tasks');
+  };
+  const studioUndoDisabled = loading || Boolean(pendingTaskCompletion || loggingTaskId
+    || deletingTaskId || removingHistoryEventId || studioUndoEventId);
+  const undoCompletion = async (taskId: string, eventId: string) => {
+    if (studioUndoDisabled || completingRef.current || studioUndoRef.current) return;
+    const resolved = resolveStudioUndoEntry(taskId, eventId, completedTodayEntries, completedHistoryEntries);
+    if (!resolved) return;
+    // Lock before the first await, including the existing history confirmation.
+    // Never fall back to an inferred/latest event if a receipt has gone stale.
+    studioUndoRef.current = eventId;
+    setStudioUndoEventId(eventId);
+    setCompletionFeedback((current) => current?.completionEventId === eventId ? null : current);
+    try {
+      if (resolved.kind === 'today') await undoTask(resolved.entry);
+      else await undoHistoryEntry(resolved.entry);
+    } finally {
+      studioUndoRef.current = null;
+      if (mountedRef.current) setStudioUndoEventId(null);
+    }
+  };
+  const studioFeedback = studio3dEnabled && completionFeedback ? {
+    ...completionFeedback,
+    message: [completionFeedback.message, completionFeedback.rewardMessage].filter(Boolean).join(' · '),
+    canUndo: Boolean(resolveStudioUndoEntry(completionFeedback.taskId, completionFeedback.completionEventId,
+      completedTodayEntries, completedHistoryEntries)),
+    undoPending: studioUndoEventId === completionFeedback.completionEventId,
+    undoDisabled: studioUndoDisabled
+  } : null;
+  const studioMenuTask = studioTaskMenu ? tasks.find((task) => task.id === studioTaskMenu.taskId) : undefined;
+  const studioDetailsTask = studioTaskDetails ? tasks.find((task) => task.id === studioTaskDetails.taskId) : undefined;
+  const studioMenuTaskVisible = !studioTaskMenu || (studioTaskMenu.completed
+    ? [...(studioBinding?.completedTasks ?? []), ...(studioBinding?.completedHistoryTasks ?? [])]
+    : studioBinding?.tasks ?? []).some((task) => task.id === studioTaskMenu.taskId);
+  useEffect(() => {
+    if (!studioMenuTaskVisible) setStudioTaskMenu(null);
+  }, [studioMenuTaskVisible]);
+  const studioMenuCanSkip = Boolean(studioTaskMenu && studioMenuTask && canStudioTaskMenuSkip(
+    studioMenuTask.id, studioTaskMenu.completed, [...overdueTasks, ...dueSoonTasks, ...todayTasks]
+  ));
+  const runStudioTaskOperation = (operation: () => Promise<unknown>) => {
+    // Includes confirmation time, before the existing service's busy ID is set.
+    if (studioTaskOperationRef.current || completingRef.current || studioUndoRef.current) return;
+    studioTaskOperationRef.current = true;
+    setStudioTaskOperation(true);
+    void operation().catch(async () => {
+      await showAppAlert(locale === 'ru' ? 'Не удалось выполнить действие с задачей.' : 'Could not complete the task action.');
+    }).finally(() => {
+      studioTaskOperationRef.current = false;
+      if (mountedRef.current) setStudioTaskOperation(false);
+    });
+  };
+  const studioMenuHandlers: TaskMenuHandlers<Task> = {
+    focus: focus.open,
+    details: (task) => setStudioTaskDetails({ taskId: task.id, planning: false }),
+    plan: (task) => setStudioTaskDetails({ taskId: task.id, planning: true }),
+    'log-date': openLogDateModal,
+    calendar: addToCalendar,
+    edit: editTask,
+    up: (task) => runStudioTaskOperation(() => moveTaskInQueue(task, 'up')),
+    down: (task) => runStudioTaskOperation(() => moveTaskInQueue(task, 'down')),
+    skip: (task) => {
+      if (!studioMenuCanSkip) return;
+      setPlanningTaskId(null);
+      runStudioTaskOperation(() => logTask(task, true));
+    },
+    delete: (task) => runStudioTaskOperation(() => deleteTaskItem(task))
+  };
+  const handleStudioAction = (action: Retro3DAction) => {
+    if (studioInteractionBlocked || studioTaskOperationRef.current) return;
+    switch (action.type) {
+      case 'navigate': onNavigate?.(action.route); return;
+      case 'set-queue': openQueueTab(action.queue); return;
+      case 'create-task': setAdding(true); return;
+      case 'open-rewards': onOpenRewards?.(); return;
+      case 'open-next': openQueueTab('next'); return;
+      case 'open-filters': openStudioGlobalSearch(); setSortOpen(true); return;
+      case 'undo-completion': void undoCompletion(action.taskId, action.eventId); return;
+      case 'open-task-menu': {
+        const selected = tasks.find((task) => task.id === action.taskId && !task.archived);
+        if (!selected || loading || studioUndoDisabled) return;
+        // A raycast button has no DOM focus target; give modal focus restoration
+        // a stable visible scene container without stealing companion-button focus.
+        if (document.activeElement === document.body || document.activeElement instanceof HTMLCanvasElement) {
+          document.querySelector<HTMLElement>('.tm-studio-scroll')?.focus({ preventScroll: true });
+        }
+        setStudioTaskMenu({ taskId: selected.id, pointer: action.pointer, completed: Boolean(action.completed) });
+        return;
+      }
+      case 'edit-task':
+      case 'select-task': {
+        const selected = tasks.find((task) => task.id === action.taskId);
+        // The current native editor retains comments, checklist, reward,
+        // schedules and all other new main fields; there is no second editor.
+        if (selected) editTask(selected);
+        return;
+      }
+      case 'complete-task': {
+        const selected = tasks.find((task) => task.id === action.taskId);
+        if (selected && !loading && !studioUndoRef.current && !removingHistoryEventId && deletingTaskId !== selected.id) {
+          void triggerTaskCompletion(selected, { x: action.pointer.clientX, y: action.pointer.clientY });
+        }
+      }
+    }
+  };
 
   const topSummarySection = (
     <section
@@ -4462,21 +4424,127 @@ export function TodayPage({
       <TodayRewardStrip
         xp={statsXpBalance}
         nextReward={nextReward}
+        emptyReason={nextReward || !rewards.length ? 'none' :
+          [...rewardStatuses.values()].some(status => status.state === 'cooldown-active') ? 'cooldown' : 'claimed'}
         highlighted={Boolean(completionFeedback)}
         onOpenRewards={onOpenRewards}
       />
     </section>
   );
 
+  const todayList = (
+    <QueueSection title={copy.todayTitle} count={visibleTodayTasks.length}>
+      <div className="tm-task-list-grid">
+        <TaskListBatch key={filter} items={positionedTodayTasks}>
+          {({ item: task, position }) => renderExecutionCard(task, 'today', position)}
+        </TaskListBatch>
+      </div>
+    </QueueSection>
+  );
+  const quickTask = <QuickTask key="quick" bucket={activeQueue} label={copy.queueLabels[activeQueue]}
+    firstRun={firstRun} onSaved={onTaskSaved} />;
+  const dayPlanActions = <DayPlanActions tasks={sortedTasks} events={ledgerEvents}
+    disabled={loading || loadError} themeClassName={getPortalThemeClassName()} />;
+
   return (
-    <div className="tm-today-page min-h-screen">
-      <div className="tm-today-content tm-today-shell max-w-5xl mx-auto px-2 pt-1 pb-1">
+    <div className="tm-today-page tm-studio3d-today-host min-h-screen"
+      data-studio3d-ready={studioVisible ? 'true' : undefined}>
+      {studio3dEnabled && studioBinding && !studioNativeMode && !loadError
+        && studioCapability.checked && studioCapability.supported ? (
+        <section className="tm-studio3d-today-stage" aria-label={locale === 'ru' ? 'Трёхмерный рабочий стол' : '3D workspace'}
+          aria-hidden={!studioVisible}>
+          <Retro3DLazyBoundary resetKey={STUDIO_MAIN_MODEL_URL} onError={() => {
+            setStudioReady(false);
+            setStudioRuntimeReason('model-load-error');
+            setStudioNativeMode('runtime');
+          }}>
+            <Suspense fallback={<img className="tm-studio3d-suspense-poster" src={STUDIO_MAIN_POSTER_URL} alt="" aria-hidden="true" />}>
+              <StudioTodayCanvas
+                modelUrl={STUDIO_MAIN_MODEL_URL}
+                binding={studioBinding}
+                onAction={handleStudioAction}
+                completionFeedback={studioFeedback}
+                interactionBlocked={studioInteractionBlocked}
+                realisticLighting={studioRealisticLighting}
+                completionLiquidEnabled={studioCompletionLiquid}
+                fallbackImageUrl={STUDIO_MAIN_POSTER_URL}
+                fallbackImageAlt=""
+                decoderConfig={STUDIO_MAIN_DECODERS}
+                capabilityReport={studioCapability}
+                accessibilityMode="companion"
+                taskTools={<>{quickTask}{dayPlanActions}</>}
+                taskControls={{ searchQuery, filter, sort: sortMode,
+                  onSearchChange: setSearchQuery, onFilterChange: setFilter, onSortChange: setSortMode,
+                  onOpenGlobalSearch: openStudioGlobalSearch, onOpenNativeTasks: openStudioNativeTasks }}
+                onReady={() => setStudioReady(true)}
+                onStatusChange={(status) => {
+                  setStudioReady(status.mode === 'ready');
+                  if (status.mode === 'fallback') {
+                    if (status.reason === 'manual') {
+                      setStudioNativeMode('manual');
+                    } else {
+                      setStudioRuntimeReason(status.reason);
+                      setStudioNativeMode('runtime');
+                    }
+                  }
+                }}
+                onLightweightRequested={() => {
+                  setStudioReady(false);
+                  setStudioNativeMode('manual');
+                }}
+              />
+            </Suspense>
+          </Retro3DLazyBoundary>
+        </section>
+      ) : null}
+      <div ref={studioDomRef} aria-hidden={studioVisible ? true : undefined}
+        className="tm-today-content tm-today-shell tm-studio3d-today-dom max-w-5xl mx-auto px-2 pt-1 pb-1">
+        {studio3dEnabled && !studioVisible ? (
+          studioNativeMode === 'manual' || studioNativeMode === 'search' || studioNativeMode === 'tasks' ? (
+            <section className="tm-studio3d-native-note tm-panel-soft p-3 mb-3"
+              data-studio-native-handoff tabIndex={-1}>
+              {studioCapability.checked && !studioCapability.supported ? (
+                <img src={STUDIO_MAIN_POSTER_URL}
+                  alt={locale === 'ru' ? 'Предпросмотр рабочего стола Studio 3D' : 'Studio 3D workspace preview'} />
+              ) : null}
+              <p role="status">{studioNativeMode === 'search'
+                ? (locale === 'ru' ? 'Поиск по всем задачам, заметкам и навыкам.' : 'Search across all tasks, notes and skills.')
+                : studioNativeMode === 'tasks'
+                ? (locale === 'ru' ? 'Обычный список: все действия с задачами и история. Очередь, поиск и фильтры сохранены.' : 'Original task list: all task actions and history. Queue, search and filters are preserved.')
+                : (locale === 'ru' ? 'Лёгкий интерфейс включён. Все данные и действия доступны.' : 'Lightweight view is on. All data and actions remain available.')}</p>
+              {studioCapability.supported ? <button type="button" className="tm-button tm-button-ghost mt-2"
+                onClick={() => { if (studioNativeMode !== 'tasks') setSearchQuery(''); setStudioReady(false); setStudioNativeMode(null); }}>
+                {searchActive && studioNativeMode !== 'tasks'
+                  ? (locale === 'ru' ? 'Очистить поиск и вернуться в 3D' : 'Clear search and return to 3D')
+                  : (locale === 'ru' ? 'Вернуться в 3D' : 'Return to 3D')}
+              </button> : null}
+            </section>
+          ) : (
+            <StudioStartupFallback
+              capability={studioCapability}
+              runtimeReason={studioNativeMode === 'runtime' ? studioRuntimeReason ?? 'model-load-error' : null}
+              posterUrl={STUDIO_MAIN_POSTER_URL}
+              onRetryCapability={() => setStudioCapabilityRetryKey((key) => key + 1)}
+              onReload={() => window.location.reload()}
+              onAllowData={allowStudioData}
+            />
+          )
+        ) : null}
         <div className="tm-frame tm-reveal tm-today-quest-log space-y-4 px-2 pt-1 pb-2">
-          {topSummarySection}
+          {showFirstTask && <section className="tm-today-main-flow">{todayList}</section>}
+          {!firstRun && (!loading || tasks.length > 0) && topSummarySection}
 
           <TodayTaskWorkspace horizontal={instrumentHorizontalLayout}>
 
           <section className="tm-panel tm-today-toolbar p-4 space-y-3">
+            {firstRun && (
+              <header className="space-y-2">
+                <h1 className="tm-title text-xl font-semibold">{copy.firstTaskTitle}</h1>
+                <p className="text-sm">{copy.firstTaskHint}</p>
+              </header>
+            )}
+            {firstRun && quickTask}
+            {firstRun && <p className="text-xs text-amber-200/80">{copy.localDataHint}</p>}
             <div className="tm-today-action-row">
               <div className="relative z-40 self-start" ref={sortMenuRef}>
                 <button
@@ -4557,26 +4625,36 @@ export function TodayPage({
                 {copy.addTask}
               </button>
             </div>
-            <div className="flex flex-wrap gap-2">
+            {!firstRun && quickTask}
+            {focus.task && focus.session && <TaskFocus
+              task={focus.task} session={focus.session} expanded={focus.expanded} studio={studioVisible}
+              busy={studioUndoDisabled} onChange={focus.update} onCollapse={focus.collapse}
+              onExpand={() => void focus.open(focus.task)}
+              onDone={() => void triggerTaskCompletion(focus.task)}>
+              <ExecutionTaskDetails task={focus.task} planning={false} busy={studioUndoDisabled} showProgress
+                onMoveToBucket={moveTaskToBucket}
+                onProgressChange={updateTaskProgress}
+                onChecklistItemToggle={toggleChecklistItem} />
+            </TaskFocus>}
+            {dayPlanActions}
+            {hasSearchOrFilters && <div className="flex flex-wrap gap-2">
               {searchActive ? (
                 <span className="tm-pill tm-chip tm-chip-muted">{copy.searchPill(searchQuery.trim())}</span>
               ) : null}
               {filtersActive ? (
                 <span className="tm-pill tm-chip tm-chip-muted">{copy.filterPill(copy.periodicityLabels[filter])}</span>
               ) : null}
-              {hasSearchOrFilters ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setFilter('all');
-                  }}
-                  className="tm-button tm-button-ghost tm-button-sm"
-                >
-                  {copy.reset}
-                </button>
-              ) : null}
-            </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilter('all');
+                }}
+                className="tm-button tm-button-ghost tm-button-sm"
+              >
+                {copy.reset}
+              </button>
+            </div>}
           </section>
 
           {searchActive ? null : queueTabsSection}
@@ -4585,15 +4663,17 @@ export function TodayPage({
             <section className="tm-panel p-4">
               <p className="text-amber-200/80">{copy.loading}</p>
             </section>
-          ) : isFirstUseEmpty ? (
-            <>
-              <section className="tm-panel p-4">
-                <TaskEmptyState
-                  title={copy.activeEmptyTitle}
-                  text={copy.activeEmptyText}
-                />
-              </section>
-            </>
+          ) : loadError ? (
+            <section className="tm-panel p-4" role="alert">
+              <p>{locale === 'ru' ? 'Не удалось прочитать данные. Повторите загрузку.' : 'Unable to read saved data. Please retry.'}</p>
+              <button type="button" className="tm-button mt-3" onClick={() => void load()}>
+                {locale === 'ru' ? 'Повторить' : 'Retry'}
+              </button>
+            </section>
+          ) : firstRun || showFirstTask ? null : !searchActive && !tasks.length ? (
+            <section className="tm-panel p-4">
+              <TaskEmptyState title={copy.activeEmptyTitle} text={copy.activeEmptyText} />
+            </section>
           ) : searchActive ? (
             <section className="space-y-4" aria-label={copy.searchResultsTitle}>
               <div className="tm-search-results-heading">
@@ -4626,9 +4706,9 @@ export function TodayPage({
                           toneClassName={group.toneClassName}
                         >
                           <div className="tm-task-list-grid">
-                            {positionedSearchTaskGroups[groupIndex].map(({ item: task, position }) =>
-                              renderExecutionCard(task, group.queue, position, group.overdue)
-                            )}
+                            <TaskListBatch key={normalizedSearchQuery} items={positionedSearchTaskGroups[groupIndex]}>
+                              {({ item: task, position }) => renderExecutionCard(task, group.queue, position, group.overdue)}
+                            </TaskListBatch>
                           </div>
                         </QueueSection>
                       ))}
@@ -4639,24 +4719,26 @@ export function TodayPage({
                     <QueueSection title={copy.notesResultsTitle} count={noteSearchResults.length}>
                       <div className="tm-search-results-grid">
                         {noteSearchResults.map((note) => {
-                          const preview = note.summary || note.body;
+                          const preview = searchPreview(searchQuery, note.summary, note.body);
                           return (
-                            <article key={note.id} className="tm-card tm-search-result-card">
-                              <div className="tm-search-result-meta">
+                            <button key={note.id} type="button" className="tm-card tm-search-result-card text-left"
+                              ref={returnResult?.kind === 'note' && returnResult.id === note.id ? focusSearchResult : undefined}
+                              onClick={() => openResult({ kind: 'note', id: note.id })}>
+                              <span className="tm-search-result-meta">
                                 <span className="tm-badge tm-badge-note tm-chip tm-chip-muted">
                                   {copy.notesResultsTitle}
                                 </span>
                                 <span className="tm-badge tm-badge-note tm-chip tm-chip-rarity">
                                   {copy.rarityLabels[note.rarity]}
                                 </span>
-                              </div>
-                              <p className="tm-search-result-title">
-                                {note.title || copy.notesResultsTitle}
-                              </p>
+                              </span>
+                              <span className="tm-search-result-title block">
+                                {highlightMatch(note.title || copy.notesResultsTitle, normalizedSearchQuery)}
+                              </span>
                               {preview ? (
-                                <p className="tm-search-result-body">{preview}</p>
+                                <span className="tm-search-result-body">{highlightMatch(preview, normalizedSearchQuery)}</span>
                               ) : null}
-                            </article>
+                            </button>
                           );
                         })}
                       </div>
@@ -4667,8 +4749,10 @@ export function TodayPage({
                     <QueueSection title={copy.skillsResultsTitle} count={skillSearchResults.length}>
                       <div className="tm-search-results-grid">
                         {skillSearchResults.map((item) => (
-                          <article key={`${item.kind}-${item.id}`} className="tm-card tm-search-result-card">
-                            <div className="tm-search-result-meta">
+                          <button key={`${item.kind}-${item.id}`} type="button" className="tm-card tm-search-result-card text-left"
+                            ref={returnResult?.kind === item.kind && returnResult.id === item.id ? focusSearchResult : undefined}
+                            onClick={() => openResult({ kind: item.kind, id: item.id })}>
+                            <span className="tm-search-result-meta">
                               <span className="tm-badge tm-badge-note tm-chip tm-chip-muted">
                                 {copy.searchResultKinds[item.kind]}
                               </span>
@@ -4677,12 +4761,12 @@ export function TodayPage({
                                   {item.value}
                                 </span>
                               ) : null}
-                            </div>
-                            <p className="tm-search-result-title">{item.title}</p>
+                            </span>
+                            <span className="tm-search-result-title block">{highlightMatch(item.title, normalizedSearchQuery)}</span>
                             {item.note ? (
-                              <p className="tm-search-result-body">{item.note}</p>
+                              <span className="tm-search-result-body">{highlightMatch(searchPreview(searchQuery, item.note), normalizedSearchQuery)}</span>
                             ) : null}
-                          </article>
+                          </button>
                         ))}
                       </div>
                     </QueueSection>
@@ -4690,6 +4774,7 @@ export function TodayPage({
 
                   {completedSearchResultCount > 0 ? (
                     <CompletedTodaySection
+                      query={normalizedSearchQuery}
                       entries={visibleCompletedTodayEntries}
                       historyEntries={visibleCompletedHistoryEntries}
                       historyTotalCount={filteredCompletedHistoryEntries.length}
@@ -4735,9 +4820,9 @@ export function TodayPage({
                         toneClassName="tm-today-overdue-section-title text-rose-200"
                       >
                         <div className="tm-task-list-grid">
-                          {positionedOverdueTasks.map(({ item: task, position }) =>
-                            renderExecutionCard(task, 'today', position, true)
-                          )}
+                          <TaskListBatch key={filter} items={positionedOverdueTasks}>
+                            {({ item: task, position }) => renderExecutionCard(task, 'today', position, true)}
+                          </TaskListBatch>
                         </div>
                       </QueueSection>
                     ) : null}
@@ -4745,22 +4830,14 @@ export function TodayPage({
                     {visibleDueSoonTasks.length > 0 ? (
                       <QueueSection title={copy.dueSoonTitle} count={visibleDueSoonTasks.length}>
                         <div className="tm-task-list-grid">
-                          {positionedDueSoonTasks.map(({ item: task, position }) =>
-                            renderExecutionCard(task, 'today', position)
-                          )}
+                          <TaskListBatch key={filter} items={positionedDueSoonTasks}>
+                            {({ item: task, position }) => renderExecutionCard(task, 'today', position)}
+                          </TaskListBatch>
                         </div>
                       </QueueSection>
                     ) : null}
 
-                    {visibleTodayTasks.length > 0 ? (
-                      <QueueSection title={copy.todayTitle} count={visibleTodayTasks.length}>
-                        <div className="tm-task-list-grid">
-                          {positionedTodayTasks.map(({ item: task, position }) =>
-                            renderExecutionCard(task, 'today', position)
-                          )}
-                        </div>
-                      </QueueSection>
-                    ) : isTodayDoneForNow ? (
+                    {visibleTodayTasks.length > 0 ? todayList : isTodayDoneForNow ? (
                       <TaskEmptyState
                         title={copy.todayDoneTitle}
                         text={copy.todayDoneText}
@@ -4835,9 +4912,9 @@ export function TodayPage({
 
               {currentQueueTasks.length > 0 ? (
                 <div className="tm-task-list-grid">
-                  {positionedCurrentQueueTasks.map(({ item: task, position }) =>
-                    renderExecutionCard(task, activeQueue, position)
-                  )}
+                  <TaskListBatch key={activeQueue + filter} items={positionedCurrentQueueTasks}>
+                    {({ item: task, position }) => renderExecutionCard(task, activeQueue, position)}
+                  </TaskListBatch>
                 </div>
               ) : hasSearchOrFilters ? (
                 <TaskEmptyState
@@ -4863,15 +4940,71 @@ export function TodayPage({
             </section>
           )}
           </TodayTaskWorkspace>
+          {firstRun && topSummarySection}
         </div>
       </div>
-      {completionFloatFx ? <TaskCompletionFloatFx key={completionFloatFx.id} fx={completionFloatFx} /> : null}
-      {completionFeedback ? <CompletionFeedbackToast key={completionFeedback.id} feedback={completionFeedback} /> : null}
+      {completionFloatFx && !studioVisible ? <TaskCompletionFloatFx key={completionFloatFx.id} fx={completionFloatFx} /> : null}
+      {completionFeedback && !studioVisible ? <CompletionFeedbackToast
+        key={completionFeedback.id} feedback={completionFeedback} disabled={studioUndoDisabled}
+        onUndo={() => void undoCompletion(completionFeedback.taskId, completionFeedback.completionEventId)}
+      /> : null}
+      {noticeProps && <TaskActionNotice {...noticeProps} destination={(task) => {
+        const queue = surfacedTodayTaskIds.has(task.id) || surfacedDueSoonTaskIds.has(task.id) ||
+          overdueTasks.some(item => item.id === task.id) ? 'today' : task.bucket;
+        const hidden = queue !== activeQueue || filter !== 'all' || Boolean(normalizedSearchQuery);
+        return {
+          label: copy.queueLabels[queue],
+          open: hidden ? () => {
+            setSearchQuery('');
+            setFilter('all');
+            openQueueTab(queue);
+          } : undefined
+        };
+      }} />}
+
+      {studioVisible && studioTaskMenu && studioMenuTask ? <TaskActionMenu
+        anchor={studioTaskMenu.pointer} label={copy.actionsFor(studioMenuTask.title)}
+        copy={{ ...copy, details: copy.showDetails, plan: copy.move, focus: studioTaskMenu.completed ? undefined : copy.focus }}
+        busy={studioUndoDisabled || studioTaskOperation} deleting={deletingTaskId === studioMenuTask.id}
+        moveTargets={studioTaskMenu.completed ? undefined : moveTargets.get(studioMenuTask.id)}
+        showPenaltyAction={studioMenuCanSkip} themeClassName={getPortalThemeClassName()}
+        onClose={() => setStudioTaskMenu(null)}
+        onAction={(action) => {
+          if (studioUndoDisabled || studioTaskOperationRef.current) return;
+          const current = tasks.find((task) => task.id === studioMenuTask.id && !task.archived);
+          if (current) runTaskMenuAction(action, current, studioMenuHandlers);
+        }}
+      /> : null}
+      {studioVisible && studioTaskDetails && studioDetailsTask ? <TaskDetailsDialog
+        key={studioDetailsTask.id} title={studioDetailsTask.title}
+        closeLabel={locale === 'ru' ? 'Закрыть' : 'Close'} themeClassName={getPortalThemeClassName()}
+        onClose={() => setStudioTaskDetails(null)}>
+        <p className="tm-task-details-dialog-context">
+          {copy.periodicityLabels[studioDetailsTask.periodicity]} · {copy.valueLabel} {getTaskValue(studioDetailsTask)}
+          {studioDetailsTask.projectId && projectsById.get(studioDetailsTask.projectId)
+            ? ` · ${projectsById.get(studioDetailsTask.projectId)?.title}` : ''}
+        </p>
+        <ExecutionTaskDetails task={studioDetailsTask} planning={studioTaskDetails.planning}
+          busy={studioUndoDisabled || studioTaskOperation}
+          onMoveToBucket={(task, bucket) => {
+            if (studioUndoDisabled || studioTaskOperationRef.current) return;
+            setStudioTaskDetails(null);
+            runStudioTaskOperation(() => moveTaskToBucket(task, bucket));
+          }}
+          onProgressChange={(task, value) => {
+            // Keep the native continuous range/number input behavior: disabling
+            // the focused field after each character would interrupt editing.
+            void updateTaskProgress(task, value);
+          }}
+          onChecklistItemToggle={(task, itemId) => runStudioTaskOperation(() => toggleChecklistItem(task, itemId))}
+        />
+      </TaskDetailsDialog> : null}
 
       <AddTaskModal
         open={adding}
+        defaultBucket={activeQueue}
         onClose={() => setAdding(false)}
-        onCreated={load}
+        onCreated={onTaskSaved}
         skillOptions={skillOptions}
         projects={projects}
       />
@@ -4898,7 +5031,7 @@ export function TodayPage({
         open={editingTask !== null}
         task={editingTask}
         onClose={() => setEditingTask(null)}
-        onSaved={load}
+        onSaved={onTaskSaved}
         skillOptions={skillOptions}
         projects={projects}
       />

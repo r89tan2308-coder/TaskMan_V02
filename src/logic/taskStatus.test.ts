@@ -4,6 +4,7 @@ import type { Task } from '../entities/task/types';
 import {
   buildTaskStatusById,
   getCompletedTodayTaskIds,
+  getLatestEventForTaskPeriod,
   parseEventTimestamp
 } from './taskStatus';
 
@@ -234,5 +235,32 @@ describe('taskStatus', () => {
 
     expect(getStatus(task, [event], referenceDate)).toBe('completed');
     expect(getCompletedTodayTaskIds([task], [event], referenceDate)).toEqual(new Set([task.id]));
+  });
+
+  it('applies a targeted undo to the original period without undoing another current completion', () => {
+    const task = buildTask({ id: 'daily', periodicity: 'daily' });
+    const yesterday = buildEvent({ id: 'yesterday', taskId: task.id, createdAt: localIso(2026, 4, 16, 9) });
+    const today = buildEvent({ id: 'today', taskId: task.id, createdAt: localIso(2026, 4, 17, 9) });
+    const undo = buildEvent({
+      taskId: task.id, createdAt: localIso(2026, 4, 17, 10), deltaXp: -10,
+      note: 'TASK_UNDO', meta: { reversesEventId: yesterday.id }
+    });
+    const events = [yesterday, today, undo];
+    expect(getStatus(task, events, new Date(2026, 3, 16, 12))).toBe('pending');
+    expect(getStatus(task, events, new Date(2026, 3, 17, 12))).toBe('completed');
+    expect(getCompletedTodayTaskIds([task], events, new Date(2026, 3, 16, 12))).toEqual(new Set());
+    expect(getCompletedTodayTaskIds([task], events, new Date(2026, 3, 17, 12))).toEqual(new Set([task.id]));
+  });
+
+  it('returns the effective backdated redo and ignores events belonging to other tasks', () => {
+    const task = buildTask({ id: 'once' });
+    const done = buildEvent({ id: 'done', taskId: task.id, createdAt: localIso(2026, 4, 16, 9) });
+    const undo = buildEvent({
+      taskId: task.id, createdAt: localIso(2026, 4, 17, 10), deltaXp: -10,
+      note: 'TASK_UNDO', meta: { reversesEventId: done.id }
+    });
+    const redo = { ...done, id: 'redo' };
+    const other = buildEvent({ taskId: 'other', createdAt: localIso(2026, 4, 18, 12) });
+    expect(getLatestEventForTaskPeriod(task, [redo, undo, done, other], new Date(2026, 3, 16))).toEqual(redo);
   });
 });

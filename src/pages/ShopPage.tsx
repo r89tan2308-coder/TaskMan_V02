@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Reward } from '../entities/reward/types';
-import { getXpBalance } from '../services/xpService';
+import { computeXpBalance } from '../logic/ledger';
+import { useRewardStatuses } from '../hooks/useRewardStatuses';
 import { listEvents } from '../db/repositories/ledgerRepo';
-import { getAppMetaValue, setAppMetaValue } from '../db/repositories/appMetaRepo';
 import { LedgerEvent } from '../entities/ledger/types';
 import { db } from '../db';
-import { purchaseReward } from '../services/rewardPurchaseService';
+import { purchaseReward, RewardPurchaseError } from '../services/rewardPurchaseService';
+import { createReward, readPinnedRewards, removeReward, setRewardPin, updateReward } from '../services/rewardsService';
+import { EditConflictError } from '../services/editConflict';
+import { readRestoreVersion, RestoreConflictError } from '../services/restoreVersion';
 import { showAppAlert, showAppConfirm } from '../components/AppDialog';
 import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
@@ -20,13 +23,11 @@ const generateId = (): string => {
   return `${time}-${rand}-${Math.random().toString(16).slice(2, 10)}`;
 };
 
-const PINNED_REWARDS_META_KEY = 'pinnedRewards';
-
 const SHOP_COPY = {
   ru: {
     title: 'Магазин',
     xpBalance: (xp: number) => `XP: ${xp}`,
-    newReward: 'Новая покупка',
+    newReward: 'Новая награда',
     namePlaceholder: 'Название',
     costPlaceholder: 'Цена',
     add: 'Добавить',
@@ -35,7 +36,7 @@ const SHOP_COPY = {
     oneTime: 'Одноразовая',
     cooldownPlaceholder: 'Кулдаун (ч)',
     loading: 'Загрузка магазина...',
-    empty: 'Наград пока нет. Добавь первую покупку, чтобы появилась цель для XP.',
+    empty: 'Наград пока нет. Задай цену в XP и нажми «Добавить». Для одноразовой награды сними флажок «Повторяемая».',
     cost: (cost: number) => `Цена: ${cost} XP`,
     pinned: 'На главной',
     xpProgress: (xp: number, cost: number) => `XP: ${xp} / ${cost}`,
@@ -62,6 +63,9 @@ const SHOP_COPY = {
     addFailed: 'Не удалось добавить покупку.',
     deleteFailed: 'Не удалось удалить покупку.',
     purchaseFailed: 'Не удалось выполнить покупку. Баланс или условия могли измениться.',
+    purchaseChanged: 'Условия покупки изменились. XP не списаны. Проверьте актуальную цену и условия.',
+    changed: 'В другой вкладке изменились данные магазина. Действие отменено.',
+    editConflict: 'Покупка изменена или удалена в другой вкладке. Скопируйте нужные правки перед закрытием редактора.',
     cooldownUnits: {
       hour: 'ч',
       minute: 'м'
@@ -79,7 +83,7 @@ const SHOP_COPY = {
     oneTime: 'One-time',
     cooldownPlaceholder: 'Cooldown (h)',
     loading: 'Loading shop...',
-    empty: 'No rewards yet. Add the first one to create an XP goal.',
+    empty: 'No rewards yet. Set a price in XP and select Add. For a one-time reward, uncheck Repeatable.',
     cost: (cost: number) => `Cost: ${cost} XP`,
     pinned: 'On Today',
     xpProgress: (xp: number, cost: number) => `XP: ${xp} / ${cost}`,
@@ -106,6 +110,9 @@ const SHOP_COPY = {
     addFailed: 'Could not add the reward.',
     deleteFailed: 'Could not delete the reward.',
     purchaseFailed: 'Could not complete the purchase. The balance or conditions may have changed.',
+    purchaseChanged: 'The reward changed. No XP was spent. Check the current price and conditions.',
+    changed: 'Shop data changed in another tab. The action was cancelled.',
+    editConflict: 'The reward was changed or deleted in another tab. Copy your edits before closing the editor.',
     cooldownUnits: {
       hour: 'h',
       minute: 'm'
@@ -117,6 +124,7 @@ export function ShopPage() {
   const { locale } = useLocale();
   const copy = SHOP_COPY[locale];
   const [rewards, setRewards] = useState<Reward[]>([]);
+  const [restoreVersion, setRestoreVersion] = useState<string | null>(null);
   const [events, setEvents] = useState<LedgerEvent[]>([]);
   const [xp, setXp] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -129,7 +137,7 @@ export function ShopPage() {
   const [newCost, setNewCost] = useState('');
   const [newRepeatable, setNewRepeatable] = useState(true);
   const [newCooldown, setNewCooldown] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ original: Reward; version: string | null } | null>(null);
   const [editName, setEditName] = useState('');
   const [editCost, setEditCost] = useState('');
   const [editRepeatable, setEditRepeatable] = useState(true);
@@ -139,19 +147,15 @@ export function ShopPage() {
 
   const load = async () => {
     setLoading(true);
-    const [rewardsFromDb, balance, eventsData, pinned] = await Promise.all([
-      db.rewards.toArray(),
-      getXpBalance(),
-      listEvents(),
-      getAppMetaValue<string[]>(PINNED_REWARDS_META_KEY)
-    ]);
-    const normalizedPins = Array.isArray(pinned)
-      ? pinned.filter((id): id is string => typeof id === 'string')
-      : [];
+    const [rewardsFromDb, eventsData, pinned, version] = await db.transaction(
+      'r', [db.rewards, db.ledgerEvents, db.appMeta],
+      () => Promise.all([db.rewards.toArray(), listEvents(), readPinnedRewards(), readRestoreVersion()])
+    );
+    setRestoreVersion(version);
     setRewards(rewardsFromDb);
-    setXp(balance);
+    setXp(computeXpBalance(eventsData));
     setEvents(eventsData);
-    setPinnedRewardIds(normalizedPins);
+    setPinnedRewardIds(pinned);
     setLoading(false);
   };
 
@@ -201,50 +205,22 @@ export function ShopPage() {
     return parts.join(' ');
   };
 
-  const purchasesByReward = useMemo(() => {
-    const map = new Map<string, { count: number; lastAt: number | null }>();
-    for (const event of events) {
-      if (event.kind !== 'reward' || !event.rewardId) continue;
-      const eventTime = Date.parse(event.createdAt);
-      const current = map.get(event.rewardId) ?? { count: 0, lastAt: null };
-      const nextTime = Number.isNaN(eventTime) ? current.lastAt : eventTime;
-      map.set(event.rewardId, {
-        count: current.count + 1,
-        lastAt:
-          typeof current.lastAt === 'number'
-            ? Math.max(current.lastAt, nextTime ?? 0)
-            : nextTime ?? null
-      });
-    }
-    return map;
-  }, [events]);
+  const statuses = useRewardStatuses(rewards, events, xp);
 
   const pinnedRewardSet = useMemo(
     () => new Set(pinnedRewardIds),
     [pinnedRewardIds]
   );
 
-  const updatePinnedRewards = async (nextIds: string[]) => {
-    const uniqueIds = Array.from(new Set(nextIds));
-    setPinnedRewardIds(uniqueIds);
-    await setAppMetaValue(PINNED_REWARDS_META_KEY, uniqueIds);
-  };
+  const isConflict = (error: unknown) =>
+    error instanceof EditConflictError || error instanceof RestoreConflictError;
 
-  const pinReward = async (rewardId: string) => {
-    if (pinnedRewardSet.has(rewardId)) return;
+  const pinReward = async (reward: Reward, pinned: boolean) => {
     try {
-      await updatePinnedRewards([...pinnedRewardIds, rewardId]);
+      setPinnedRewardIds(await setRewardPin(reward, pinned, restoreVersion));
     } catch (error) {
-      await showAppAlert(copy.pinFailed);
-    }
-  };
-
-  const unpinReward = async (rewardId: string) => {
-    if (!pinnedRewardSet.has(rewardId)) return;
-    try {
-      await updatePinnedRewards(pinnedRewardIds.filter((id) => id !== rewardId));
-    } catch (error) {
-      await showAppAlert(copy.unpinFailed);
+      await showAppAlert(isConflict(error) ? copy.changed : pinned ? copy.pinFailed : copy.unpinFailed);
+      if (isConflict(error)) await load();
     }
   };
 
@@ -254,11 +230,14 @@ export function ShopPage() {
     purchasingRef.current = reward.id;
     setPurchasing(reward.id);
     try {
-      await purchaseReward(reward.id);
+      await purchaseReward(reward, restoreVersion);
       await load();
       emitElegantSound({ type: 'confirm' });
     } catch (error) {
-      await showAppAlert(copy.purchaseFailed);
+      const changed = error instanceof RestoreConflictError ||
+        (error instanceof RewardPurchaseError && error.code === 'reward-changed');
+      await showAppAlert(changed ? copy.purchaseChanged : copy.purchaseFailed);
+      if (error instanceof RewardPurchaseError || error instanceof RestoreConflictError) await load();
     } finally {
       purchasingRef.current = null;
       setPurchasing(null);
@@ -267,7 +246,7 @@ export function ShopPage() {
 
   const startEdit = (reward: Reward) => {
     setExpandedRewardId(null);
-    setEditingId(reward.id);
+    setEditing({ original: reward, version: restoreVersion });
     setEditName(reward.name);
     setEditCost(String(reward.cost));
     setEditRepeatable(reward.repeatable !== false);
@@ -278,15 +257,15 @@ export function ShopPage() {
 
   const cancelEdit = () => {
     setExpandedRewardId(null);
-    setEditingId(null);
+    setEditing(null);
     setEditName('');
     setEditCost('');
     setEditRepeatable(true);
     setEditCooldown('');
   };
 
-  const saveEdit = async (reward: Reward) => {
-    if (savingId) return;
+  const saveEdit = async () => {
+    if (savingId || !editing) return;
     const name = editName.trim();
     const cost = parseCost(editCost);
     if (!name || cost === null) {
@@ -294,26 +273,15 @@ export function ShopPage() {
       return;
     }
     const cooldownHours = parseCooldown(editCooldown, editRepeatable);
-    setSavingId(reward.id);
+    setSavingId(editing.original.id);
     try {
-      const updated: Reward = {
-        ...reward,
-        name,
-        cost,
-        repeatable: editRepeatable,
-        cooldownHours,
-        updatedAt: new Date().toISOString()
-      };
-      await db.rewards.put(updated);
-      setEditingId(null);
-      setEditName('');
-      setEditCost('');
-      setEditRepeatable(true);
-      setEditCooldown('');
+      await updateReward(editing.original, { name, cost, repeatable: editRepeatable, cooldownHours }, editing.version);
+      cancelEdit();
       await load();
       emitElegantSound({ type: 'confirm' });
     } catch (error) {
-      await showAppAlert(copy.saveFailed);
+      await showAppAlert(isConflict(error) ? copy.editConflict : copy.saveFailed);
+      if (isConflict(error)) await load();
     } finally {
       setSavingId(null);
     }
@@ -331,7 +299,7 @@ export function ShopPage() {
     try {
       const now = new Date().toISOString();
       const cooldownHours = parseCooldown(newCooldown, newRepeatable);
-      await db.rewards.add({
+      await createReward({
         id: generateId(),
         name,
         cost,
@@ -339,7 +307,7 @@ export function ShopPage() {
         cooldownHours,
         createdAt: now,
         updatedAt: now
-      });
+      }, restoreVersion);
       setNewName('');
       setNewCost('');
       setNewRepeatable(true);
@@ -347,7 +315,8 @@ export function ShopPage() {
       await load();
       emitElegantSound({ type: 'confirm' });
     } catch (error) {
-      await showAppAlert(copy.addFailed);
+      await showAppAlert(isConflict(error) ? copy.changed : copy.addFailed);
+      if (isConflict(error)) await load();
     } finally {
       setAdding(false);
     }
@@ -363,23 +332,23 @@ export function ShopPage() {
     if (!confirmed) return;
     setDeletingId(reward.id);
     try {
-      await db.rewards.delete(reward.id);
-      if (pinnedRewardSet.has(reward.id)) {
-        await updatePinnedRewards(pinnedRewardIds.filter((id) => id !== reward.id));
-      }
+      await removeReward(reward, restoreVersion);
       if (expandedRewardId === reward.id) {
         setExpandedRewardId(null);
       }
       await load();
       emitElegantSound({ type: 'remove' });
     } catch (error) {
-      await showAppAlert(copy.deleteFailed);
+      await showAppAlert(isConflict(error) ? copy.changed : copy.deleteFailed);
+      if (isConflict(error)) await load();
     } finally {
       setDeletingId(null);
     }
   };
 
-  const now = Date.now();
+  // Keep a deleted reward's open draft accessible until the user cancels it.
+  const visibleRewards = editing && !rewards.some(item => item.id === editing.original.id)
+    ? [...rewards, editing.original] : rewards;
 
   return (
     <div className="min-h-screen">
@@ -441,37 +410,23 @@ export function ShopPage() {
 
           {loading ? (
             <p className="text-amber-200/80">{copy.loading}</p>
-          ) : rewards.length === 0 ? (
+          ) : visibleRewards.length === 0 ? (
             <p className="text-amber-200/80">{copy.empty}</p>
           ) : (
             <div className="space-y-3">
-              {rewards.map((reward) => {
-                const isEditing = editingId === reward.id;
+              {visibleRewards.map((reward) => {
+                const isEditing = editing?.original.id === reward.id;
                 const isSaving = savingId === reward.id;
                 const isDeleting = deletingId === reward.id;
                 const isExpanded = expandedRewardId === reward.id && !isEditing;
                 const isPinned = pinnedRewardSet.has(reward.id);
-                const purchaseInfo = purchasesByReward.get(reward.id);
-                const purchaseCount = purchaseInfo?.count ?? 0;
-                const lastPurchaseAt = purchaseInfo?.lastAt ?? null;
+                const status = statuses.get(reward.id);
+                const purchased = status?.state === 'already-purchased';
                 const isRepeatable = reward.repeatable !== false;
-                const cooldownMs =
-                  isRepeatable && reward.cooldownHours
-                    ? reward.cooldownHours * 60 * 60 * 1000
-                    : 0;
-                const onCooldown =
-                  isRepeatable &&
-                  cooldownMs > 0 &&
-                  typeof lastPurchaseAt === 'number' &&
-                  now - lastPurchaseAt < cooldownMs;
-                const cooldownRemaining = onCooldown ? cooldownMs - (now - lastPurchaseAt) : 0;
-                const lockedByRepeatable = !isRepeatable && purchaseCount > 0;
-                const isLocked = lockedByRepeatable || onCooldown;
                 const disabled =
-                  xp < reward.cost ||
+                  status?.state !== 'available' ||
                   purchasing !== null ||
                   isEditing ||
-                  isLocked ||
                   isDeleting;
                 const progressValue = getProgressPercent(xp, reward.cost);
                 return (
@@ -534,9 +489,9 @@ export function ShopPage() {
                           <p className="text-amber-50 font-semibold break-words">{reward.name}</p>
                           <p className="text-sm text-amber-200/80">
                             {copy.cost(reward.cost)}
-                            {isPinned ? ` · ${copy.pinned}` : ''}
+                            {isPinned && !purchased ? ` · ${copy.pinned}` : ''}
                           </p>
-                          <div className="space-y-1">
+                          {!purchased && <div className="space-y-1">
                             <div
                               className="tm-progress tm-progress-reward w-full"
                               role="progressbar"
@@ -555,7 +510,7 @@ export function ShopPage() {
                             <p className="text-xs text-amber-200/70">
                               {copy.xpProgress(xp, reward.cost)}
                             </p>
-                          </div>
+                          </div>}
                           <p className="text-xs text-amber-200/70">
                             {isRepeatable ? copy.repeatable : copy.oneTime}
                             {isRepeatable && reward.cooldownHours
@@ -568,7 +523,7 @@ export function ShopPage() {
                         {isEditing ? (
                           <>
                           <button
-                            onClick={() => saveEdit(reward)}
+                            onClick={saveEdit}
                             disabled={isSaving}
                             className="tm-button tm-button-primary"
                           >
@@ -604,15 +559,15 @@ export function ShopPage() {
                           >
                             {isDeleting ? copy.deleting : copy.delete}
                           </button>
-                          {xp < reward.cost && (
+                          {status?.state === 'insufficient-xp' && (
                             <p className="text-xs text-amber-200/80">{copy.notEnoughXp}</p>
                           )}
-                          {lockedByRepeatable && (
+                          {purchased && (
                             <p className="text-xs text-amber-200/80">{copy.alreadyBought}</p>
                           )}
-                          {onCooldown && (
+                          {status?.state === 'cooldown-active' && (
                             <p className="text-xs text-amber-200/80">
-                              {copy.cooldownRemaining(formatCooldown(cooldownRemaining))}
+                              {copy.cooldownRemaining(formatCooldown(status.remainingMs))}
                             </p>
                           )}
                         </>
@@ -627,14 +582,14 @@ export function ShopPage() {
                         <p className="text-xs tm-label">{copy.homeSection}</p>
                         <div className="flex flex-wrap items-center gap-2">
                           <button
-                            onClick={() => pinReward(reward.id)}
-                            disabled={isPinned}
+                            onClick={() => pinReward(reward, true)}
+                            disabled={isPinned || purchased}
                             className="tm-button tm-button-ghost tm-button-sm"
                           >
                             {copy.pin}
                           </button>
                           <button
-                            onClick={() => unpinReward(reward.id)}
+                            onClick={() => pinReward(reward, false)}
                             disabled={!isPinned}
                             className="tm-button tm-button-ghost tm-button-sm"
                           >

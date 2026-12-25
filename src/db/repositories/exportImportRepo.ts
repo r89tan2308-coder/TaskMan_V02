@@ -17,6 +17,9 @@ import {
   validateKnownAppMetaValue
 } from './backupAppMetaValidation';
 import { scheduleAppBadgeRefresh } from '../../services/appBadgeService';
+import { REMINDER_CLAIM_KEY, RESTORE_VERSION, TASK_UNDO_GENERATION } from './appMetaRepo';
+
+const localKeys = new Set([TASK_UNDO_GENERATION, RESTORE_VERSION, REMINDER_CLAIM_KEY]);
 
 export interface ExportBundle {
   meta: ExportMetadata;
@@ -34,6 +37,8 @@ type SupportedImportPayload = ExportBundle | ImportPayload<ExportBundleData>;
 export interface ValidatedBackupImport {
   meta: ExportMetadata;
   data: ExportBundleData;
+  repairedQuotaCount: number;
+  recoveredProjectCount?: number;
 }
 
 const SUPPORTED_BACKUP_SCHEMA_VERSION = 1;
@@ -234,9 +239,12 @@ const validateBackupMetadata = (
 
 const validateChecklist = (value: unknown, path: string) => {
   const checklist = requireArray(value, path);
+  const ids = new Set<string>();
   for (const [index, itemValue] of checklist.entries()) {
     const item = requireRecord(itemValue, `${path}[${index}]`);
-    requireNonEmptyString(item.id, `${path}[${index}].id`);
+    const id = requireNonEmptyString(item.id, `${path}[${index}].id`);
+    if (ids.has(id)) fail(`${path}[${index}].id is a duplicate checklist item id.`);
+    ids.add(id);
     requireString(item.text, `${path}[${index}].text`);
     requireBoolean(item.done, `${path}[${index}].done`);
     requireSafeInteger(item.order, `${path}[${index}].order`, 0);
@@ -278,7 +286,7 @@ const validateTask = (value: unknown, index: number): Task => {
   }
   if (task.quota !== undefined) {
     const quota = requireRecord(task.quota, `${path}.quota`);
-    requireSafeInteger(quota.count, `${path}.quota.count`, 1);
+    requireSafeInteger(quota.count, `${path}.quota.count`, 0);
     requireEnum(quota.per, new Set(['week', 'month']), `${path}.quota.per`);
   }
   if (task.allowedWeekdays !== undefined) {
@@ -391,20 +399,30 @@ const validateAppMeta = (value: unknown): Record<string, unknown> => {
     }
     validateKnownAppMetaValue(key, entry, fail);
   }
-  return appMeta;
+  return Object.fromEntries(Object.entries(appMeta).filter(([key]) => !localKeys.has(key)));
 };
 
-const validateCrossTableReferences = (data: ExportBundleData) => {
+const validateCrossTableReferences = (data: ExportBundleData, recoverProjects: boolean) => {
   const projectIds = new Set(data.projects.map((project) => project.id));
-
+  let count = 0;
   for (const task of data.tasks) {
     if (task.projectId && !projectIds.has(task.projectId)) {
-      fail(`tasks contains projectId "${task.projectId}" that is not present in projects.`);
+      if (!recoverProjects) fail('tasks contains a projectId that is not present in projects.');
+      // Preserve each original link in a separate, identifiable placeholder group.
+      // Only the in-memory backup is repaired, never the source database or file.
+      const title = data.appMeta.appLocale === 'en' ? 'Recovered project' : 'Восстановленный проект';
+      projectIds.add(task.projectId);
+      data.projects.push({
+        id: task.projectId, title: `${title} ${++count}`, status: 'paused', createdAt: task.createdAt
+      });
     }
   }
+  return count;
 };
 
-export const validateBackupImportPayload = (payload: unknown): ValidatedBackupImport => {
+export const validateBackupImportPayload = (
+  payload: unknown, options: { recoverProjects?: boolean } = {}
+): ValidatedBackupImport => {
   const root = requireRecord(payload, 'payload');
   // Keep legacy { meta, data } support because the existing app-level import type already
   // accepted ImportPayload<ExportBundleData>. Do not broaden beyond this wrapper shape.
@@ -412,8 +430,16 @@ export const validateBackupImportPayload = (payload: unknown): ValidatedBackupIm
   const dataRoot = hasDataWrapper ? requireRecord(root.data, 'data') : root;
   const meta = validateBackupMetadata(root, dataRoot);
 
+  let repairedQuotaCount = 0;
+  const tasks = requireArray(dataRoot.tasks, 'tasks').map((value, index) => {
+    const task = validateTask(value, index);
+    if (task.quota?.count !== 0) return task;
+    // Older editors truncated fractional input to zero. Today displayed it as one.
+    repairedQuotaCount++;
+    return { ...task, quota: { ...task.quota, count: 1 } };
+  });
   const data: ExportBundleData = {
-    tasks: requireArray(dataRoot.tasks, 'tasks').map(validateTask),
+    tasks,
     projects: requireOptionalArray(dataRoot.projects, 'projects').map(validateProject),
     rewards: requireArray(dataRoot.rewards, 'rewards').map(validateReward),
     dailyLogs: requireArray(dataRoot.dailyLogs, 'dailyLogs').map(validateDailyLogEntry),
@@ -426,35 +452,67 @@ export const validateBackupImportPayload = (payload: unknown): ValidatedBackupIm
   rejectDuplicateIds(data.rewards, 'rewards');
   rejectDuplicateIds(data.dailyLogs, 'dailyLogs');
   rejectDuplicateIds(data.ledgerEvents, 'ledgerEvents');
-  validateCrossTableReferences(data);
-
-  return { meta, data };
+  const recoveredProjectCount = validateCrossTableReferences(data, options.recoverProjects === true);
+  return { meta, data, repairedQuotaCount, ...(recoveredProjectCount ? { recoveredProjectCount } : {}) };
 };
 
-export async function readAllForExport(meta: ExportMetadata): Promise<ExportBundle> {
-  const [tasks, projects, rewards, dailyLogs, ledgerEvents, appMeta] = await Promise.all([
+export async function readAllForExport(
+  meta: ExportMetadata, onRecovery?: (projectCount: number, replacedIds: number) => void
+): Promise<ExportBundle> {
+  const [tasks, projects, rewards, dailyLogs, ledgerEvents, appMeta] = await db.transaction(
+    'r',
+    [db.tasks, db.projects, db.rewards, db.dailyLogs, db.ledgerEvents, db.appMeta],
+    () => Promise.all([
     db.tasks.toArray(),
     db.projects.toArray(),
     db.rewards.toArray(),
     db.dailyLogs.toArray(),
     db.ledgerEvents.toArray(),
     db.appMeta.toArray()
-  ]);
+    ])
+  );
 
-  const metaMap: Record<string, unknown> = {};
+  const metaMap: Record<string, unknown> = Object.create(null);
   for (const entry of appMeta) {
+    if (localKeys.has(entry.key)) continue;
     metaMap[entry.key] = entry.value;
   }
 
-  return {
-    meta,
-    tasks,
-    projects,
-    rewards,
-    dailyLogs,
-    ledgerEvents,
-    appMeta: metaMap
-  };
+  // Older versions accepted repeated ids. Preserve both texts in the rollback
+  // snapshot without changing the database or relaxing validation of incoming files.
+  let replacedIds = 0;
+  function distinctIds(items: unknown[]) {
+    const reserved = new Set(items.map(item => isRecord(item) ? item.id : undefined));
+    const seen = new Set<string>();
+    let suffix = 0;
+    return items.map(item => {
+      if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) return item;
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        return item;
+      }
+      let id: string;
+      do { id = `recovered-${++suffix}`; } while (reserved.has(id));
+      replacedIds++;
+      return { ...item, id };
+    });
+  }
+  const notes = metaMap.notes;
+  if (Array.isArray(notes)) metaMap.notes = distinctIds(notes);
+  if (isRecord(notes) && Array.isArray(notes.notes)) {
+    metaMap.notes = { ...notes, notes: distinctIds(notes.notes) };
+  }
+  const portableTasks = tasks.map(task => Array.isArray(task.checklist)
+    ? { ...task, checklist: distinctIds(task.checklist) } : task);
+
+  // Both downloads and local snapshots must pass the same checks as a restore.
+  const checked = validateBackupImportPayload({
+    meta, tasks: portableTasks, projects, rewards, dailyLogs, ledgerEvents, appMeta: metaMap
+  }, { recoverProjects: true });
+  if (checked.recoveredProjectCount || replacedIds) {
+    onRecovery?.(checked.recoveredProjectCount ?? 0, replacedIds);
+  }
+  return { meta, ...checked.data };
 }
 
 export async function replaceAllFromValidatedImport(
@@ -481,20 +539,19 @@ export async function replaceAllFromValidatedImport(
       if (dailyLogs?.length) await db.dailyLogs.bulkAdd(dailyLogs);
       if (ledgerEvents?.length) await db.ledgerEvents.bulkAdd(ledgerEvents);
 
-      if (appMeta) {
-        const entries = Object.entries(appMeta).map(([key, value]) => ({
-          key,
-          value,
-          updatedAt: new Date().toISOString()
-        }));
-        if (entries.length) await db.appMeta.bulkAdd(entries);
-      }
+      // Even restoring the same backup twice must invalidate editors in other tabs.
+      const updatedAt = new Date().toISOString();
+      const version = globalThis.crypto?.randomUUID?.() ?? `${updatedAt}-${Math.random().toString(36).slice(2)}`;
+      const entries = Object.entries(appMeta)
+        .filter(([key]) => !localKeys.has(key))
+        .map(([key, value]) => ({ key, value, updatedAt }));
+      await db.appMeta.bulkAdd([...entries, { key: RESTORE_VERSION, value: version, updatedAt }]);
     }
   );
+  scheduleAppBadgeRefresh();
 }
 
 export async function replaceAllFromImport(payload: SupportedImportPayload): Promise<void> {
   const validatedImport = validateBackupImportPayload(payload);
   await replaceAllFromValidatedImport(validatedImport);
-  scheduleAppBadgeRefresh();
 }

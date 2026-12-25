@@ -1,7 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { TaskEditorModal } from '../components/TaskEditorModal';
+import { TemplatePanel } from '../components/TemplatePanel';
+import { useModalFocus } from '../components/useModalFocus';
+import { TaskActionNotice, useTaskNotice } from '../components/TaskActionNotice';
 import { showAppAlert } from '../components/AppDialog';
 import { listEvents } from '../db/repositories/ledgerRepo';
+import { db } from '../db';
 import { Project, ProjectStatus } from '../entities/project/types';
 import { Periodicity, Rarity, Task, TaskBucket } from '../entities/task/types';
 import {
@@ -13,20 +17,31 @@ import {
   isProjectCompleted
 } from '../logic/projects';
 import { buildTaskStatusById, TaskStatus } from '../logic/taskStatus';
+import { buildTaskReorder, getTaskSortValue } from '../logic/taskReorder';
 import { xpForTask } from '../logic/xp';
 import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
-import { createProject, listProjects, updateProject } from '../services/projectsService';
+import { listProjects, updateProject } from '../services/projectsService';
+import { EditConflictError } from '../services/editConflict';
+import { readRestoreVersion, RestoreConflictError } from '../services/restoreVersion';
+import { createProjectWithTasks, templateTask } from '../services/templatesService';
+import type { TemplateTask } from '../entities/templates';
 import { ProjectCompletionBonusAward } from '../services/taskEventService';
 import {
   completeTask,
   listTasks,
+  type TaskUndo,
   undoComplete,
-  updateTask
+  updateTaskFields
 } from '../services/tasksService';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
 
 const PROJECTS_COPY = {
   ru: {
+    pageTitle: 'Проекты',
+    studioEyebrow: 'От замысла к результату',
+    totalProjects: 'Всего проектов',
+    activeProjects: 'В работе',
+    finishedProjects: 'Завершено',
     statusLabels: {
       active: 'Активный',
       paused: 'На паузе',
@@ -59,6 +74,8 @@ const PROJECTS_COPY = {
     editProjectTask: 'Редактировать задачу проекта',
     newProjectTask: 'Новая задача проекта',
     dragHint: 'Перетащить, чтобы изменить порядок',
+    moveUp: 'Выше',
+    moveDown: 'Ниже',
     checklist: 'Чеклист',
     expandChecklist: 'Развернуть чеклист',
     collapseChecklist: 'Свернуть чеклист',
@@ -69,6 +86,7 @@ const PROJECTS_COPY = {
     edit: 'Изменить',
     complete: 'Завершить',
     undo: 'Отменить',
+    taskUpdateFailed: 'Не удалось обновить выполнение задачи.',
     projectCompleted: 'Проект завершён',
     allTasksClosed: 'Все задачи проекта закрыты.',
     completionBonus: (xp: number) => `Бонус за завершение: +${xp} XP`,
@@ -98,6 +116,11 @@ const PROJECTS_COPY = {
     updatingTask: 'Обновляем задачу...'
   },
   en: {
+    pageTitle: 'Projects',
+    studioEyebrow: 'From idea to outcome',
+    totalProjects: 'All projects',
+    activeProjects: 'In progress',
+    finishedProjects: 'Completed',
     statusLabels: {
       active: 'Active',
       paused: 'Paused',
@@ -130,6 +153,8 @@ const PROJECTS_COPY = {
     editProjectTask: 'Edit Project Task',
     newProjectTask: 'New Project Task',
     dragHint: 'Drag to reorder',
+    moveUp: 'Move up',
+    moveDown: 'Move down',
     checklist: 'Checklist',
     expandChecklist: 'Expand checklist',
     collapseChecklist: 'Collapse checklist',
@@ -140,6 +165,7 @@ const PROJECTS_COPY = {
     edit: 'Edit',
     complete: 'Complete',
     undo: 'Undo',
+    taskUpdateFailed: 'Could not update the task completion.',
     projectCompleted: 'Project Completed',
     allTasksClosed: 'All project tasks are closed.',
     completionBonus: (xp: number) => `Completion bonus: +${xp} XP`,
@@ -179,9 +205,6 @@ const formatDeadline = (value?: string) => {
 };
 
 const getTaskValue = (task: Task) => xpForTask(task);
-
-const getTaskSortValue = (task: Task) =>
-  typeof task.sortOrder === 'number' ? task.sortOrder : Date.parse(task.createdAt ?? '') || 0;
 
 const getDisplayProjectStatus = (
   project: Project,
@@ -238,11 +261,15 @@ function ProjectStatusBadge({ status }: { status: ProjectStatus }) {
 function ProjectModal({
   open,
   project,
+  restoreVersion,
+  tasks,
   onClose,
   onSaved
 }: {
   open: boolean;
   project: Project | null;
+  restoreVersion: string | null;
+  tasks: Task[];
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -251,72 +278,62 @@ function ProjectModal({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<ProjectStatus>('active');
+  const [templateTasks, setTemplateTasks] = useState<TemplateTask[]>([]);
   const [saving, setSaving] = useState(false);
   const titleId = useId();
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const savingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, open, () => {
+    if (!savingRef.current) onClose();
+  });
 
   useEffect(() => {
     if (!open) return;
     setTitle(project?.title ?? '');
     setDescription(project?.description ?? '');
     setStatus(project?.status ?? 'active');
+    setTemplateTasks([]);
     setSaving(false);
   }, [open, project]);
-
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    returnFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => {
-      returnFocusRef.current?.focus();
-      returnFocusRef.current = null;
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || saving || typeof document === 'undefined') return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [onClose, open, saving]);
 
   if (!open) return null;
 
   const handleSave = async () => {
     const trimmedTitle = title.trim();
-    if (!trimmedTitle) return;
+    if (!trimmedTitle || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
+      const draft = { title: trimmedTitle, description: description.trim() || undefined, status };
       if (project) {
-        await updateProject({
-          ...project,
-          title: trimmedTitle,
-          description: description.trim() ? description.trim() : undefined,
-          status
-        });
+        await updateProject(project, draft, restoreVersion);
       } else {
-        await createProject({
-          title: trimmedTitle,
-          description: description.trim() ? description.trim() : undefined,
-          status
-        });
+        await createProjectWithTasks(draft, templateTasks, restoreVersion);
       }
       await onSaved();
       emitElegantSound({ type: 'confirm' });
       onClose();
+    } catch (error) {
+      if (error instanceof EditConflictError || error instanceof RestoreConflictError) {
+        await showAppAlert(locale === 'ru'
+          ? 'В другой вкладке изменились данные проекта. Скопируйте нужные правки и откройте редактор заново.'
+          : 'Project data changed in another tab. Copy your edits and reopen the editor.');
+        await onSaved();
+      } else {
+        await showAppAlert(locale === 'ru' ? 'Не удалось сохранить проект.' : 'Could not save this project.');
+      }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/80 flex items-start sm:items-center justify-center px-4 py-6 overflow-y-auto">
+    <div className="tm-project-editor-overlay fixed inset-0 bg-black/80 flex items-start sm:items-center justify-center px-4 py-6 overflow-y-auto">
       <div
         className="w-full max-w-md tm-panel p-6 shadow-xl space-y-4"
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -325,8 +342,9 @@ function ProjectModal({
           {project ? copy.editProject : copy.newProject}
         </h2>
         <div>
-          <label className="block text-sm tm-label mb-1">{copy.title}</label>
+          <label className="block text-sm tm-label mb-1" htmlFor={`${titleId}-name`}>{copy.title}</label>
           <input
+            id={`${titleId}-name`}
             value={title}
             onChange={(event) => setTitle(event.target.value)}
             className="tm-input"
@@ -334,9 +352,37 @@ function ProjectModal({
             maxLength={120}
           />
         </div>
+        <TemplatePanel kind="project" title={title} disabled={saving}
+          hasChanges={() => Boolean(title.trim() || description.trim() || status !== 'active' || templateTasks.length)}
+          read={() => ({
+            kind: 'project', title: title.trim(), description: description.trim() || undefined,
+            tasks: project ? tasks.filter(task => task.projectId === project.id && !task.archived)
+              .sort((a, b) => getTaskSortValue(b) - getTaskSortValue(a)).map(templateTask) : templateTasks
+          })}
+          apply={project ? undefined : entry => {
+            if (entry.kind !== 'project') return;
+            setTitle(entry.title);
+            setDescription(entry.description ?? '');
+            setStatus('active');
+            setTemplateTasks(entry.tasks);
+          }}
+        />
+        {!project && templateTasks.length > 0 && (
+          <div className="tm-panel-soft p-3 text-sm space-y-2">
+            <p>{locale === 'ru' ? 'Будут созданы задачи' : 'Tasks to create'} ({templateTasks.length})</p>
+            <ol className="list-decimal pl-5 max-h-32 overflow-auto break-words">
+              {templateTasks.map((item, index) => <li key={index}>{item.title}</li>)}
+            </ol>
+            <button type="button" className="tm-button tm-button-ghost tm-button-sm"
+              disabled={saving} onClick={() => setTemplateTasks([])}>
+              {locale === 'ru' ? 'Убрать задачи из копии' : 'Remove tasks from copy'}
+            </button>
+          </div>
+        )}
         <div>
-          <label className="block text-sm tm-label mb-1">{copy.description}</label>
+          <label className="block text-sm tm-label mb-1" htmlFor={`${titleId}-description`}>{copy.description}</label>
           <textarea
+            id={`${titleId}-description`}
             value={description}
             onChange={(event) => setDescription(event.target.value)}
             className="tm-input"
@@ -345,8 +391,9 @@ function ProjectModal({
           />
         </div>
         <div>
-          <label className="block text-sm tm-label mb-1">{copy.status}</label>
+          <label className="block text-sm tm-label mb-1" htmlFor={`${titleId}-status`}>{copy.status}</label>
           <select
+            id={`${titleId}-status`}
             value={status}
             onChange={(event) => setStatus(event.target.value as ProjectStatus)}
             className="tm-select"
@@ -391,7 +438,7 @@ function ProjectTaskModal({
   project: Project | null;
   task: Task | null;
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: (undo?: TaskUndo) => Promise<void>;
 }) {
   const { locale } = useLocale();
   const copy = PROJECTS_COPY[locale];
@@ -413,9 +460,12 @@ function ProjectTaskModal({
 function ProjectTaskRow({
   task,
   status,
+  busy = false,
   onComplete,
   onUndo,
   onEdit,
+  onMoveUp,
+  onMoveDown,
   dragEnabled = false,
   showDragGrip = false,
   dragging = false,
@@ -427,9 +477,12 @@ function ProjectTaskRow({
 }: {
   task: Task;
   status: TaskStatus;
+  busy?: boolean;
   onComplete: (task: Task) => void;
   onUndo: (task: Task) => void;
   onEdit: (task: Task) => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
   dragEnabled?: boolean;
   showDragGrip?: boolean;
   dragging?: boolean;
@@ -528,6 +581,7 @@ function ProjectTaskRow({
             <button
               type="button"
               onClick={() => onUndo(task)}
+              disabled={busy}
               className="tm-button tm-button-steel tm-button-sm"
             >
               {copy.undo}
@@ -536,6 +590,7 @@ function ProjectTaskRow({
             <button
               type="button"
               onClick={() => onComplete(task)}
+              disabled={busy}
               className="tm-button tm-button-primary tm-button-sm"
               aria-label={`${copy.complete}: ${task.title}`}
             >
@@ -545,10 +600,31 @@ function ProjectTaskRow({
           <button
             type="button"
             onClick={() => onEdit(task)}
+            disabled={busy}
             className="tm-button tm-button-ghost tm-button-sm"
           >
             {copy.edit}
           </button>
+          {onMoveUp || onMoveDown ? (
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={onMoveUp}
+                disabled={busy || !onMoveUp}
+                className="tm-button tm-button-ghost tm-button-sm min-h-10 min-w-10 flex-1"
+                aria-label={`${copy.moveUp}: ${task.title}`}
+                title={copy.moveUp}
+              >↑</button>
+              <button
+                type="button"
+                onClick={onMoveDown}
+                disabled={busy || !onMoveDown}
+                className="tm-button tm-button-ghost tm-button-sm min-h-10 min-w-10 flex-1"
+                aria-label={`${copy.moveDown}: ${task.title}`}
+                title={copy.moveDown}
+              >↓</button>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
@@ -615,30 +691,33 @@ function ProjectCompletionModal({
   );
 }
 
-export function ProjectsPage() {
+export function ProjectsPage({ studio = false }: { studio?: boolean }) {
   const { locale } = useLocale();
   const copy = PROJECTS_COPY[locale];
   const [projects, setProjects] = useState<Project[]>([]);
+  const [restoreVersion, setRestoreVersion] = useState<string | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskStatusById, setTaskStatusById] = useState<Record<string, TaskStatus>>({});
   const [loading, setLoading] = useState(true);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [editingProject, setEditingProject] = useState<Project | null>(null);
-  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [projectEditor, setProjectEditor] = useState<{
+    project: Project | null; version: string | null;
+  } | null>(null);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const busyTaskRef = useRef(false);
   const [projectCompletionAward, setProjectCompletionAward] = useState<ProjectCompletionBonusAward | null>(null);
   const [draggingProjectTaskId, setDraggingProjectTaskId] = useState<string | null>(null);
   const [dragOverProjectTaskId, setDragOverProjectTaskId] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
-    const [projectsData, tasksData, eventsData] = await Promise.all([
-      listProjects(),
-      listTasks(),
-      listEvents()
-    ]);
+    const [projectsData, tasksData, eventsData, version] = await db.transaction(
+      'r', [db.projects, db.tasks, db.ledgerEvents, db.appMeta],
+      () => Promise.all([listProjects(), listTasks(), listEvents(), readRestoreVersion()])
+    );
+    setRestoreVersion(version);
     setProjects(projectsData);
     setTasks(tasksData);
     setTaskStatusById(buildTaskStatusById(tasksData, eventsData));
@@ -689,13 +768,11 @@ export function ProjectsPage() {
   );
 
   const openCreateProject = () => {
-    setEditingProject(null);
-    setProjectModalOpen(true);
+    setProjectEditor({ project: null, version: restoreVersion });
   };
 
   const openEditProject = (project: Project) => {
-    setEditingProject(project);
-    setProjectModalOpen(true);
+    setProjectEditor({ project, version: restoreVersion });
   };
 
   const openCreateTask = () => {
@@ -708,27 +785,41 @@ export function ProjectsPage() {
     setTaskModalOpen(true);
   };
 
+  const { showTaskNotice, onTaskSaved, noticeProps } = useTaskNotice(load);
+
   const handleComplete = async (task: Task) => {
+    if (busyTaskRef.current) return;
+    busyTaskRef.current = true;
     setBusyTaskId(task.id);
     try {
       const result = await completeTask(task.id);
+      if (result.applied) showTaskNotice(null);
       await load();
-      emitElegantSound({ type: 'complete' });
+      if (result.applied) emitElegantSound({ type: 'complete' });
       if (result.projectBonus) {
         setProjectCompletionAward(result.projectBonus);
       }
+    } catch {
+      await showAppAlert(copy.taskUpdateFailed);
     } finally {
+      busyTaskRef.current = false;
       setBusyTaskId(null);
     }
   };
 
   const handleUndo = async (task: Task) => {
+    if (busyTaskRef.current) return;
+    busyTaskRef.current = true;
     setBusyTaskId(task.id);
     try {
       await undoComplete(task.id);
+      showTaskNotice(null);
       await load();
       emitElegantSound({ type: 'undo' });
+    } catch {
+      await showAppAlert(copy.taskUpdateFailed);
     } finally {
+      busyTaskRef.current = false;
       setBusyTaskId(null);
     }
   };
@@ -756,35 +847,23 @@ export function ProjectsPage() {
   const canReorderProjectTasks = sortedSelectedActiveTasks.length > 1 && !busyTaskId;
 
   const reorderProjectTasks = async (sourceId: string, targetId: string) => {
-    const sourceIndex = sortedSelectedActiveTasks.findIndex((task) => task.id === sourceId);
-    const targetIndex = sortedSelectedActiveTasks.findIndex((task) => task.id === targetId);
-    if (sourceIndex === -1 || targetIndex === -1 || sourceIndex === targetIndex) return;
-
-    const reordered = [...sortedSelectedActiveTasks];
-    const [moved] = reordered.splice(sourceIndex, 1);
-    reordered.splice(targetIndex, 0, moved);
-
-    const maxSortValue = reordered.reduce(
-      (maxValue, task) => Math.max(maxValue, getTaskSortValue(task)),
-      Date.now()
-    );
-    const base = maxSortValue + reordered.length;
-    const reorderedWithSort = reordered.map((task, index) => ({
-      ...task,
-      sortOrder: base - index
-    }));
-    const updatedMap = new Map(reorderedWithSort.map((task) => [task.id, task]));
-
-    setTasks((prev) => prev.map((task) => updatedMap.get(task.id) ?? task));
+    if (!canReorderProjectTasks || busyTaskRef.current) return;
+    const updates = buildTaskReorder(sortedSelectedActiveTasks, sourceId, targetId);
+    if (updates.length === 0) return;
+    busyTaskRef.current = true;
     setDraggingProjectTaskId(null);
     setDragOverProjectTaskId(null);
 
     try {
-      await Promise.all(reorderedWithSort.map((task) => updateTask(task)));
-      await load();
+      const { saved, undo } = await updateTaskFields(updates);
+      const byId = new Map(saved.map(task => [task.id, task]));
+      setTasks(prev => prev.map(task => byId.get(task.id) ?? task));
+      showTaskNotice({ kind: 'reordered', undo });
     } catch (error) {
       await showAppAlert(copy.reorderFailed);
       await load();
+    } finally {
+      busyTaskRef.current = false;
     }
   };
 
@@ -821,12 +900,12 @@ export function ProjectsPage() {
   };
 
   return (
-    <div className="min-h-screen">
-      <div className="max-w-5xl mx-auto px-2 sm:px-4 py-8">
-        <div className="tm-frame tm-reveal space-y-4 p-3 sm:p-6">
+    <div className="tm-projects-page tm-studio-native-page min-h-screen">
+      <div className="tm-projects-container max-w-5xl mx-auto px-2 sm:px-4 py-8">
+        <div className="tm-projects-frame tm-frame tm-reveal space-y-4 p-3 sm:p-6">
           {selectedProject ? (
             <>
-              <section className="flex flex-wrap items-start justify-between gap-3">
+              <section className="tm-projects-heading flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-2 min-w-0">
                   <button
                     type="button"
@@ -915,11 +994,12 @@ export function ProjectsPage() {
                 </div>
                 {sortedSelectedActiveTasks.length > 0 ? (
                   <div className="space-y-3">
-                    {sortedSelectedActiveTasks.map((task) => (
+                    {sortedSelectedActiveTasks.map((task, index) => (
                       <ProjectTaskRow
                         key={task.id}
                         task={task}
                         status={taskStatusById[task.id] ?? 'pending'}
+                        busy={busyTaskId !== null}
                         onComplete={(nextTask) => {
                           void handleComplete(nextTask);
                         }}
@@ -927,6 +1007,12 @@ export function ProjectsPage() {
                           void handleUndo(nextTask);
                         }}
                         onEdit={openEditTask}
+                        onMoveUp={index > 0
+                          ? () => void reorderProjectTasks(task.id, sortedSelectedActiveTasks[index - 1].id)
+                          : undefined}
+                        onMoveDown={index < sortedSelectedActiveTasks.length - 1
+                          ? () => void reorderProjectTasks(task.id, sortedSelectedActiveTasks[index + 1].id)
+                          : undefined}
                         dragEnabled={canReorderProjectTasks}
                         showDragGrip={canReorderProjectTasks}
                         dragging={draggingProjectTaskId === task.id}
@@ -961,6 +1047,7 @@ export function ProjectsPage() {
                         key={task.id}
                         task={task}
                         status={taskStatusById[task.id] ?? 'completed'}
+                        busy={busyTaskId !== null}
                         onComplete={(nextTask) => {
                           void handleComplete(nextTask);
                         }}
@@ -982,9 +1069,10 @@ export function ProjectsPage() {
             </>
           ) : (
             <>
-              <section className="flex flex-wrap items-center justify-between gap-3">
+              <section className="tm-projects-heading flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h1 className="sr-only">Projects</h1>
+                  {studio && <p className="tm-studio-eyebrow">{copy.studioEyebrow}</p>}
+                  <h1 className={studio ? 'tm-title tm-studio-page-title' : 'sr-only'}>{copy.pageTitle}</h1>
                   <p className="text-sm text-amber-200/80">
                     {copy.intro}
                   </p>
@@ -998,12 +1086,20 @@ export function ProjectsPage() {
                 </button>
               </section>
 
+              {studio && !loading && (
+                <dl className="tm-studio-project-summary">
+                  <div><dt>{copy.totalProjects}</dt><dd>{projects.length}</dd></div>
+                  <div><dt>{copy.activeProjects}</dt><dd>{projects.filter((project) => getDisplayProjectStatus(project, tasks, taskStatusById) === 'active').length}</dd></div>
+                  <div><dt>{copy.finishedProjects}</dt><dd>{projects.filter((project) => getDisplayProjectStatus(project, tasks, taskStatusById) === 'completed').length}</dd></div>
+                </dl>
+              )}
+
               {loading ? (
                 <div className="tm-panel-soft p-4">
                   <p className="text-amber-200/80">{copy.loadingProjects}</p>
                 </div>
               ) : projects.length === 0 ? (
-                <div className="tm-panel-soft tm-surface-muted p-5 space-y-3">
+                <div className="tm-projects-empty tm-panel-soft tm-surface-muted p-5 space-y-3">
                   <h2 className="text-xl font-semibold tm-title">{copy.emptyTitle}</h2>
                   <p className="text-sm text-amber-200/80">
                     {copy.emptyText}
@@ -1019,7 +1115,7 @@ export function ProjectsPage() {
                   </div>
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="tm-projects-grid space-y-3">
                   {projects.map((project) => {
                     const totalTasks = getProjectTasks(tasks, project.id).length;
                     const completedCount = getProjectCompletedCount(tasks, taskStatusById, project.id);
@@ -1062,13 +1158,14 @@ export function ProjectsPage() {
         </div>
       </div>
 
+      {noticeProps && <TaskActionNotice {...noticeProps} />}
+
       <ProjectModal
-        open={projectModalOpen}
-        project={editingProject}
-        onClose={() => {
-          setProjectModalOpen(false);
-          setEditingProject(null);
-        }}
+        open={Boolean(projectEditor)}
+        project={projectEditor?.project ?? null}
+        restoreVersion={projectEditor?.version ?? null}
+        tasks={selectedProjectTasks}
+        onClose={() => setProjectEditor(null)}
         onSaved={load}
       />
 
@@ -1080,7 +1177,7 @@ export function ProjectsPage() {
           setTaskModalOpen(false);
           setEditingTask(null);
         }}
-        onSaved={load}
+        onSaved={onTaskSaved}
       />
 
       <ProjectCompletionModal

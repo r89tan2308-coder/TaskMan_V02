@@ -1,0 +1,26 @@
+/* Shared layouts and visibility rules must work before any optional theme loads. */
+.tm-task-menu-overlay { position: fixed; inset: 0; z-index: 450; }
+.tm-projects-heading > div { min-width: 0; }
+.tm-themed-portal-root { display: contents; }
+
+.tm-elegant-today-hero,
+.tm-elegant-today-context,
+.tm-elegant-day-card-label,
+.tm-elegant-dial-track,
+.tm-elegant-dial-glow,
+.tm-elegant-dial-sparks,
+.tm-elegant-day-progress-only,
+.tm-app:not(.tm-theme-elegant) .tm-elegant-reward-only,
+.tm-app:not(.tm-theme-elegant) .tm-elegant-reward-footer,
+.tm-app:not(.tm-theme-elegant) .tm-elegant-analytics-only {
+  display: none;
+}
+
+.tm-app:not(.tm-theme-elegant) .tm-today-reward-progress {
+  display: contents;
+}
+
+.tm-app:not(.tm-theme-elegant) .tm-analytics-ranking-table.tm-analytics-top-list {
+  display: grid;
+  gap: 0.5rem;
+}

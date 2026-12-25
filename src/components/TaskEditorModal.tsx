@@ -1,4 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useModalFocus } from './useModalFocus';
+import { useTaskEditorViewport } from './useTaskEditorViewport';
 import type { Project } from '../entities/project/types';
 import type {
   AllowedWeekday,
@@ -15,11 +18,16 @@ import {
   normalizeAllowedWeekdays
 } from '../entities/task/weekdays';
 import { createProject } from '../services/projectsService';
-import { createTask, updateTask } from '../services/tasksService';
+import { createTaskWithUndo, MissingProjectError, TaskConflictError, type TaskUndo, updateTask } from '../services/tasksService';
+import { assertRestoreVersion, readRestoreVersion, RestoreConflictError } from '../services/restoreVersion';
+import { db } from '../db';
 import { emitElegantSound } from '../features/elegant/elegantSoundEvents';
 import { DEFAULT_TASK_XP, resolveTaskXpOverrideForSave, xpForTask } from '../logic/xp';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
-import { showAppAlert } from './AppDialog';
+import { NavigationGuard } from '../navigation';
+import { showAppAlert, showAppConfirm } from './AppDialog';
+import { TemplatePanel } from './TemplatePanel';
+import { instantiateTask, templateTask } from '../services/templatesService';
 
 const MAX_TASK_TITLE_LENGTH = 120;
 const PROGRESS_STEP = 5;
@@ -81,6 +89,7 @@ const TASK_EDITOR_COPY = {
     periodicity: 'Периодичность',
     quota: 'Квота',
     quotaPlaceholder: 'Например: 3',
+    quotaInvalid: 'Введите целое число от 1 до 9 007 199 254 740 991 или оставьте поле пустым.',
     quotaPeriod: 'Период квоты',
     week: 'Неделя',
     month: 'Месяц',
@@ -117,10 +126,16 @@ const TASK_EDITOR_COPY = {
     contextProject: (title: string) => `Проект: ${title}`,
     extraOptionsAria: 'Дополнительные параметры задачи',
     cancel: 'Отмена',
+    discardPrompt: 'Закрыть редактор задачи? Несохранённые изменения будут потеряны.',
+    discard: 'Выйти без сохранения',
+    keepEditing: 'Продолжить редактирование',
     saving: 'Сохранение...',
     save: 'Сохранить',
     create: 'Создать',
     projectTitleRequired: 'Введите название проекта.',
+    conflict: 'Задача изменена или удалена в другой вкладке. Ваши правки остались в редакторе. Скопируйте нужный текст перед повторным открытием задачи.',
+    restored: 'Данные восстановлены в другой вкладке. Черновик остался в редакторе. Скопируйте нужный текст и откройте задачу заново.',
+    missingProject: 'Проект больше не существует. Черновик остался в редакторе. Выберите другой проект или скопируйте текст и обновите страницу.',
     saveFailed: 'Не удалось сохранить задачу.'
   },
   en: {
@@ -173,6 +188,7 @@ const TASK_EDITOR_COPY = {
     periodicity: 'Periodicity',
     quota: 'Quota',
     quotaPlaceholder: 'Example: 3',
+    quotaInvalid: 'Enter a whole number from 1 to 9,007,199,254,740,991 or leave the field empty.',
     quotaPeriod: 'Quota period',
     week: 'Week',
     month: 'Month',
@@ -209,10 +225,16 @@ const TASK_EDITOR_COPY = {
     contextProject: (title: string) => `Project: ${title}`,
     extraOptionsAria: 'Additional task options',
     cancel: 'Cancel',
+    discardPrompt: 'Close the task editor? Unsaved changes will be lost.',
+    discard: 'Leave without saving',
+    keepEditing: 'Keep editing',
     saving: 'Saving...',
     save: 'Save',
     create: 'Create',
     projectTitleRequired: 'Enter a project title.',
+    conflict: 'This task changed or was deleted in another tab. Your edits are still in the editor. Copy any text you need before reopening the task.',
+    restored: 'Data was restored in another tab. Your draft is still in the editor. Copy any text you need and reopen the task.',
+    missingProject: 'The project no longer exists. Your draft is still in the editor. Choose another project or copy the text and reload.',
     saveFailed: 'Failed to save task.'
   }
 } satisfies Record<AppLocale, unknown>;
@@ -230,6 +252,7 @@ const normalizeProgressValue = (value: number) => {
 const getPortalThemeClassName = () => {
   if (typeof document === 'undefined') return '';
   const appRoot = document.querySelector('.tm-app');
+  if (appRoot?.classList.contains('tm-theme-studio3d')) return 'tm-theme-studio3d';
   if (appRoot?.classList.contains('tm-theme-instrument')) return 'tm-theme-instrument';
   if (appRoot?.classList.contains('tm-theme-classic')) return 'tm-theme-classic';
   if (appRoot?.classList.contains('tm-theme-elegant')) return 'tm-theme-elegant';
@@ -558,23 +581,27 @@ export function TaskEditorModal({
   skillOptions = [],
   modalTitle,
   defaultBucket = 'inbox',
+  defaultDeadline,
   contextProject
 }: {
   open: boolean;
   mode: TaskEditorMode;
   task?: Task | null;
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: (undo?: TaskUndo) => Promise<void>;
   projects: Project[];
   skillOptions?: string[];
   modalTitle?: string;
   defaultBucket?: TaskBucket;
+  defaultDeadline?: string;
   contextProject?: Project | null;
 }) {
   const { locale } = useLocale();
   const copy = TASK_EDITOR_COPY[locale];
   const isEditMode = mode === 'edit';
   const activeTask = task ?? null;
+  const defaultDate = parseIsoDate(defaultDeadline);
+  const initialDeadline = defaultDate ? toLocalInputValue(defaultDate) : '';
   const [title, setTitle] = useState('');
   const [bucket, setBucket] = useState<TaskBucket>(defaultBucket);
   const [rarity, setRarity] = useState<Rarity>('common');
@@ -598,8 +625,12 @@ export function TaskEditorModal({
   const [saving, setSaving] = useState(false);
   const [activeChip, setActiveChip] = useState<EditorChip | null>(null);
   const savingRef = useRef(false);
+  const usingTemplate = useRef(false);
+  const restoreVersion = useRef<Promise<string | null | undefined>>();
+  const dirtyRef = useRef(false);
+  const navigationGuard = useContext(NavigationGuard);
   const valueChangedRef = useRef(false);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
   const titleInputId = useId();
   const bucketSelectId = useId();
@@ -618,19 +649,20 @@ export function TaskEditorModal({
   const commentInputId = useId();
   const completionRewardInputId = useId();
   const portalThemeClassName = getPortalThemeClassName();
+  const overlayRef = useTaskEditorViewport(
+    open && (!isEditMode || Boolean(activeTask)) && portalThemeClassName === 'tm-theme-studio3d'
+  );
 
   useEffect(() => {
     if (!open) return;
+    dirtyRef.current = false;
+    usingTemplate.current = false;
     if (isEditMode && activeTask) {
       setTitle(activeTask.title);
       setBucket(activeTask.bucket);
       setRarity(activeTask.rarity);
       setPeriodicity(activeTask.periodicity);
-      setQuotaCount(
-        typeof activeTask.quota?.count === 'number' && activeTask.quota.count > 0
-          ? String(activeTask.quota.count)
-          : ''
-      );
+      setQuotaCount(activeTask.quota ? String(activeTask.quota.count === 0 ? 1 : activeTask.quota.count) : '');
       setQuotaPer(activeTask.quota?.per === 'month' ? 'month' : 'week');
       setValue(xpForTask(activeTask));
       setComment(activeTask.comment ?? '');
@@ -693,7 +725,7 @@ export function TaskEditorModal({
     setCompletionReward('');
     setChecklistDraft([]);
     setChecklistAddInput('');
-    setDeadlineInput('');
+    setDeadlineInput(initialDeadline);
     setReminderInput('');
     setProgressEnabled(false);
     setProgressValue(0);
@@ -703,33 +735,41 @@ export function TaskEditorModal({
     setNewProjectTitle('');
     setNewProjectDescription('');
     setSaving(false);
-    setActiveChip(null);
+    setActiveChip(initialDeadline ? 'deadline' : null);
     savingRef.current = false;
     valueChangedRef.current = false;
-  }, [activeTask, contextProject?.id, defaultBucket, isEditMode, open]);
+  }, [activeTask, contextProject?.id, defaultBucket, initialDeadline, isEditMode, open]);
 
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    returnFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => {
-      returnFocusRef.current?.focus();
-      returnFocusRef.current = null;
-    };
+    if (open) restoreVersion.current = readRestoreVersion().catch(() => undefined);
   }, [open]);
 
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !savingRef.current) {
-        onClose();
-      }
+    if (!open || !navigationGuard) return;
+    navigationGuard.current = () => {
+      if (savingRef.current) return false;
+      return !dirtyRef.current || showAppConfirm({
+        message: copy.discardPrompt,
+        confirmLabel: copy.discard,
+        cancelLabel: copy.keepEditing,
+        tone: 'danger'
+      });
     };
-    document.addEventListener('keydown', handleKeyDown);
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', beforeUnload);
     return () => {
-      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('beforeunload', beforeUnload);
+      navigationGuard.current = null;
     };
-  }, [onClose, open]);
+  }, [open, navigationGuard, copy]);
+
+  useModalFocus(dialogRef, open && (!isEditMode || Boolean(activeTask)), () => {
+    if (!savingRef.current) onClose();
+  });
 
   if (!open) return null;
   if (isEditMode && !activeTask) return null;
@@ -789,27 +829,44 @@ export function TaskEditorModal({
     });
   };
 
-  const submit = async () => {
+  const trimmedQuota = quotaCount.trim();
+  const parsedQuotaCount = trimmedQuota ? Number(trimmedQuota) : undefined;
+  const invalidQuota = parsedQuotaCount !== undefined && (
+    !/^\d+$/.test(trimmedQuota) || !Number.isSafeInteger(parsedQuotaCount) || parsedQuotaCount < 1
+  );
+
+  const readFields = () => {
     const trimmedTitle = title.trim().slice(0, MAX_TASK_TITLE_LENGTH);
     if (!trimmedTitle || savingRef.current) return;
+    if (invalidQuota) {
+      setActiveChip('repeat');
+      requestAnimationFrame(() => document.getElementById(quotaCountInputId)?.focus());
+      return;
+    }
 
+    const checklist = normalizeChecklistDraft([...checklistDraft, ...parseChecklistInput(checklistAddInput)]);
+    const skillTags = normalizeSkillTags(skillTagsInput);
+    const weekdays = normalizeAllowedWeekdays(allowedWeekdays);
+    return {
+      title: trimmedTitle, bucket, rarity,
+      periodicity: periodicity === 'one-time' && weekdays ? 'daily' as const : periodicity,
+      quota: parsedQuotaCount === undefined ? undefined : { count: parsedQuotaCount, per: quotaPer },
+      xpOverride: resolveTaskXpOverrideForSave(activeTask?.xpOverride, value, !isEditMode || valueChangedRef.current),
+      comment: comment.trim() || undefined,
+      completionReward: completionReward.trim() || undefined,
+      checklist: checklist.length ? checklist : undefined,
+      skillTags: skillTags.length ? skillTags : undefined,
+      allowedWeekdays: weekdays,
+      progressEnabled
+    };
+  };
+
+  const submit = async () => {
+    const draft = readFields();
+    if (!draft) return;
     savingRef.current = true;
     setSaving(true);
     try {
-      const xpOverride = resolveTaskXpOverrideForSave(
-        activeTask?.xpOverride,
-        value,
-        !isEditMode || valueChangedRef.current
-      );
-      const commentValue = comment.trim();
-      const completionRewardValue = completionReward.trim();
-      const pendingChecklist = parseChecklistInput(checklistAddInput);
-      const normalizedChecklist = normalizeChecklistDraft([
-        ...checklistDraft,
-        ...pendingChecklist
-      ]);
-      const skillTags = normalizeSkillTags(skillTagsInput);
-      const normalizedProgress = normalizeProgressValue(progressValue);
       const deadlineDate = parseLocalDateTime(deadlineInput.trim());
       const deadline = deadlineDate ? deadlineDate.toISOString() : undefined;
       const reminderRaw = reminderInput.trim();
@@ -821,62 +878,37 @@ export function TaskEditorModal({
         reminderMinutes >= 0
           ? { offsetMinutes: Math.trunc(reminderMinutes) }
           : undefined;
-      const projectId = await resolveProjectId();
-      const quotaCountValue = Number(quotaCount);
-      const quota =
-        Number.isFinite(quotaCountValue) && quotaCountValue > 0
-          ? { count: Math.trunc(quotaCountValue), per: quotaPer }
-          : undefined;
-      const normalizedAllowedWeekdays = normalizeAllowedWeekdays(allowedWeekdays);
-      const resolvedPeriodicity =
-        periodicity === 'one-time' && normalizedAllowedWeekdays ? 'daily' : periodicity;
-
-      if (isEditMode && activeTask) {
-        await updateTask({
-          ...activeTask,
-          title: trimmedTitle,
-          bucket,
-          rarity,
-          periodicity: resolvedPeriodicity,
-          quota,
-          xpOverride,
+      const expectedVersion = await restoreVersion.current;
+      if (expectedVersion === undefined) throw new Error(copy.saveFailed);
+      // A conflict must also roll back a new project created from this editor.
+      const undo = await db.transaction('rw', [db.tasks, db.projects, db.appMeta], async () => {
+        await assertRestoreVersion(expectedVersion);
+        const fields = {
+          ...draft,
           deadline,
           reminder,
-          projectId,
-          comment: commentValue ? commentValue : undefined,
-          completionReward: completionRewardValue ? completionRewardValue : undefined,
-          checklist: normalizedChecklist.length ? normalizedChecklist : undefined,
-          skillTags: skillTags.length ? skillTags : undefined,
-          allowedWeekdays: normalizedAllowedWeekdays,
-          progressEnabled,
-          progressValue: progressEnabled ? normalizedProgress : activeTask.progressValue
-        });
-      } else {
-        await createTask({
-          title: trimmedTitle,
-          bucket,
-          rarity,
-          periodicity: resolvedPeriodicity,
-          quota,
-          xpOverride,
-          deadline,
-          reminder,
-          projectId,
-          comment: commentValue ? commentValue : undefined,
-          completionReward: completionRewardValue ? completionRewardValue : undefined,
-          checklist: normalizedChecklist.length ? normalizedChecklist : undefined,
-          skillTags: skillTags.length ? skillTags : undefined,
-          allowedWeekdays: normalizedAllowedWeekdays,
-          progressEnabled,
-          progressValue: progressEnabled ? normalizedProgress : undefined
-        });
-      }
+          projectId: await resolveProjectId(),
+          progressValue: progressEnabled ? normalizeProgressValue(progressValue) : activeTask?.progressValue
+        };
+        if (isEditMode && activeTask) return updateTask(activeTask, fields);
+        return (await createTaskWithUndo(fields, { allowDuplicate: usingTemplate.current })).undo;
+      });
 
-      await onSaved();
+      await onSaved(undo);
       emitElegantSound({ type: 'confirm' });
       onClose();
     } catch (error) {
-      await showAppAlert(error instanceof Error ? error.message : copy.saveFailed);
+      // Refreshing the parent can unmount a removed project's open editor and lose its draft.
+      if (error instanceof RestoreConflictError) {
+        await showAppAlert(copy.restored);
+      } else if (error instanceof MissingProjectError) {
+        await showAppAlert(copy.missingProject);
+      } else if (error instanceof TaskConflictError) {
+        await onSaved();
+        await showAppAlert(copy.conflict);
+      } else {
+        await showAppAlert(error instanceof Error ? error.message : copy.saveFailed);
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -885,6 +917,7 @@ export function TaskEditorModal({
 
   const handleAllowedWeekdaysChange = (value: AllowedWeekday[] | undefined) => {
     const normalized = normalizeAllowedWeekdays(value);
+    dirtyRef.current = true;
     setAllowedWeekdays(normalized);
     if (normalized && periodicity === 'one-time') {
       setPeriodicity('daily');
@@ -1051,15 +1084,21 @@ export function TaskEditorModal({
                 <label className="block text-sm tm-label mb-1" htmlFor={quotaCountInputId}>{copy.quota}</label>
                 <input
                   id={quotaCountInputId}
-                  type="number"
-                  min={1}
-                  step={1}
+                  type="text"
+                  inputMode="numeric"
+                  aria-invalid={invalidQuota || undefined}
+                  aria-describedby={invalidQuota ? `${quotaCountInputId}-error` : undefined}
                   value={quotaCount}
                   onChange={(event) => setQuotaCount(event.target.value)}
                   className="tm-input"
                   placeholder={copy.quotaPlaceholder}
                   disabled={saving}
                 />
+                {invalidQuota && (
+                  <p id={`${quotaCountInputId}-error`} className="mt-1 text-sm" role="alert">
+                    {copy.quotaInvalid}
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-sm tm-label mb-1" htmlFor={quotaPeriodSelectId}>{copy.quotaPeriod}</label>
@@ -1109,7 +1148,10 @@ export function TaskEditorModal({
                     />
                     <button
                       type="button"
-                      onClick={() => removeChecklistItem(item.id)}
+                      onClick={() => {
+                        dirtyRef.current = true;
+                        removeChecklistItem(item.id);
+                      }}
                       className="tm-button tm-button-ghost tm-button-sm"
                       disabled={saving}
                     >
@@ -1192,7 +1234,10 @@ export function TaskEditorModal({
         return (
           <SkillTagsInput
             value={skillTagsInput}
-            onChange={setSkillTagsInput}
+            onChange={value => {
+              dirtyRef.current = true;
+              setSkillTagsInput(value);
+            }}
             suggestions={skillOptions}
             disabled={saving}
             label={copy.skills}
@@ -1235,9 +1280,14 @@ export function TaskEditorModal({
     }
   };
 
-  return (
-    <div className="tm-modal-overlay tm-task-editor-overlay fixed inset-0 bg-black/70 flex items-start sm:items-center justify-center px-4 py-6 overflow-y-auto">
+  return createPortal(
+    <div ref={overlayRef} className={`tm-modal-overlay tm-task-editor-overlay ${portalThemeClassName} fixed inset-0 bg-black/70 flex items-start sm:items-center justify-center px-4 py-6 overflow-y-auto`}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
+        onChangeCapture={event => {
+          if (!(event.target as HTMLElement).closest('[data-template-panel]')) dirtyRef.current = true;
+        }}
         className={`w-full max-w-lg tm-panel tm-task-editor-modal ${portalThemeClassName} p-4 sm:p-5 shadow-xl max-h-[85vh] overflow-hidden flex flex-col`}
         role="dialog"
         aria-modal="true"
@@ -1262,6 +1312,36 @@ export function TaskEditorModal({
               disabled={saving}
             />
           </div>
+
+          <TemplatePanel kind="task" title={title} disabled={saving}
+            hasChanges={() => dirtyRef.current}
+            read={() => {
+              const fields = readFields();
+              return fields && { kind: 'task', task: templateTask(fields) };
+            }}
+            apply={isEditMode ? undefined : entry => {
+              if (entry.kind !== 'task') return;
+              const next = instantiateTask(entry.task);
+              setTitle(next.title);
+              setBucket(next.bucket);
+              setRarity(next.rarity);
+              setPeriodicity(next.periodicity);
+              setQuotaCount(next.quota ? String(next.quota.count) : '');
+              setQuotaPer(next.quota?.per ?? 'week');
+              setValue(next.xpOverride);
+              setComment(next.comment ?? '');
+              setCompletionReward(next.completionReward ?? '');
+              setChecklistDraft(next.checklist);
+              setChecklistAddInput('');
+              setProgressEnabled(next.progressEnabled);
+              setProgressValue(0);
+              setAllowedWeekdays(next.allowedWeekdays);
+              setSkillTagsInput(next.skillTags?.join(', ') ?? '');
+              setActiveChip(next.checklist.length ? 'checklist' : deadlineInput ? 'deadline' : null);
+              usingTemplate.current = true;
+              dirtyRef.current = true;
+            }}
+          />
 
           <div className="tm-editor-core-grid">
             <div>
@@ -1363,6 +1443,7 @@ export function TaskEditorModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.getElementById('tm-themed-portal-root') ?? document.body
   );
 }

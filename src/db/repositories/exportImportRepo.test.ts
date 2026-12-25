@@ -39,6 +39,7 @@ vi.mock('../index', () => ({
 }));
 
 import { readAllForExport, replaceAllFromImport, validateBackupImportPayload } from './exportImportRepo';
+import { REMINDER_CLAIM_KEY, RESTORE_VERSION, TASK_UNDO_GENERATION } from './appMetaRepo';
 
 const tables = [
   mockDb.db.tasks,
@@ -169,7 +170,9 @@ describe('exportImportRepo', () => {
 
     await replaceAllFromImport(exported);
 
-    expect(mockDb.db.transaction).toHaveBeenCalledTimes(1);
+    expect(mockDb.db.transaction).toHaveBeenCalledTimes(2);
+    expect(mockDb.db.transaction).toHaveBeenNthCalledWith(1, 'r', tables, expect.any(Function));
+    expect(mockDb.db.transaction).toHaveBeenNthCalledWith(2, 'rw', tables, expect.any(Function));
     expect(mockDb.db.tasks.clear).toHaveBeenCalledTimes(1);
     expect(mockDb.db.projects.clear).toHaveBeenCalledTimes(1);
     expect(mockDb.db.tasks.bulkAdd).toHaveBeenCalledWith([task]);
@@ -182,8 +185,75 @@ describe('exportImportRepo', () => {
         key: 'interfaceTheme',
         value: 'classic',
         updatedAt: expect.any(String)
-      }
+      },
+      expect.objectContaining({ key: RESTORE_VERSION, value: expect.any(String) })
     ]);
+  });
+
+  it('excludes local metadata and rotates the database version even on identical restores', async () => {
+    const keys = [TASK_UNDO_GENERATION, RESTORE_VERSION, REMINDER_CLAIM_KEY];
+    mockDb.db.appMeta.state.rows = keys.map(key => ({ key, value: 'local', updatedAt }));
+    const exported = await readAllForExport({ schemaVersion: 1, exportedAt: updatedAt, source: 'taskman-pwa' });
+    expect(exported.appMeta).toEqual({});
+    const copy = { ...exported, appMeta: { ...Object.fromEntries(keys.map(key => [key, 'local'])), interfaceTheme: 'classic' } };
+    await replaceAllFromImport(copy);
+    expect(mockDb.db.appMeta.state.rows).toEqual([
+      expect.objectContaining({ key: 'interfaceTheme', value: 'classic' }),
+      expect.objectContaining({ key: RESTORE_VERSION, value: expect.not.stringMatching(/^local$/) })
+    ]);
+    const previous = mockDb.db.appMeta.state.rows[1] as { value: string };
+    await replaceAllFromImport(copy);
+    expect(mockDb.db.appMeta.state.rows[1]).not.toMatchObject({ value: previous.value });
+  });
+
+  it.each([true, false])('rejects duplicate note ids before writing (wrapped: %s)', async wrapped => {
+    const first = { id: 'n', title: 'One', body: '', summary: '', rarity: 'common', createdAt, updatedAt };
+    const notes = [first, { ...first, title: 'Two' }];
+    await expectInvalidImportToRejectBeforeRestore(makeBackupBundle({
+      appMeta: { notes: wrapped ? { notes } : notes }
+    }));
+  });
+
+  it('requires unique checklist ids within each task', async () => {
+    const item = { id: 'step', text: 'Check', done: false, order: 0 };
+    await expectInvalidImportToRejectBeforeRestore(makeBackupBundle({
+      tasks: [makeTask({ checklist: [item, { ...item, order: 1 }] })]
+    }));
+    const siblings = [makeTask({ checklist: [item] }), makeTask({ id: 'task-2', checklist: [item] })];
+    expect(validateBackupImportPayload(makeBackupBundle({ tasks: siblings })).data.tasks).toEqual(siblings);
+  });
+
+  it('preserves every orphaned link on export without mutating the live projects table', async () => {
+    const tasks = ['x', 'y', 'x'].map((projectId, i) => makeTask({ id: 'task-' + i, projectId }));
+    mockDb.db.tasks.state.rows = tasks;
+    const recovered = vi.fn();
+    const bundle = await readAllForExport({ schemaVersion: 1, exportedAt: updatedAt }, recovered);
+    expect(recovered).toHaveBeenCalledWith(2, 0);
+    expect(bundle.projects.map(project => project.id)).toEqual(['x', 'y']);
+    expect(mockDb.db.projects.state.rows).toEqual([]);
+    expect(validateBackupImportPayload(JSON.parse(JSON.stringify(bundle))).data.tasks).toEqual(tasks);
+    await replaceAllFromImport(bundle);
+    expect(mockDb.db.projects.state.rows).toEqual(bundle.projects);
+  });
+
+  it('salvages both local texts in a rollback snapshot without reusing existing ids', async () => {
+    const first = { id: 'a', title: 'A', summary: '', body: 'one', rarity: 'rare', createdAt, updatedAt };
+    const notes = [first, { ...first, body: 'two' }, { ...first, id: 'recovered-1' }];
+    mockDb.db.appMeta.state.rows = [{ key: 'notes', value: { notes }, updatedAt }];
+    const step = { id: 'a', text: 'x', order: 1, done: false };
+    mockDb.db.tasks.state.rows = [makeTask({ checklist: [step, { ...step, text: 'y' }] })];
+    const report = vi.fn();
+    const bundle = await readAllForExport({ schemaVersion: 1, exportedAt: updatedAt }, report);
+    expect(report).toHaveBeenCalledWith(0, 2);
+    expect(bundle.appMeta.notes).toEqual({ notes: [first, { ...first, id: 'recovered-2', body: 'two' }, notes[2]] });
+    expect(bundle.tasks[0].checklist).toEqual([step, { ...step, id: 'recovered-1', text: 'y' }]);
+    expect(notes[1].id).toBe('a');
+    expect(() => validateBackupImportPayload(bundle)).not.toThrow();
+  });
+
+  it('refuses to label invalid local data as a usable backup', async () => {
+    mockDb.db.tasks.state.rows = [makeTask({ title: '' })];
+    await expect(readAllForExport({ schemaVersion: 1, exportedAt: updatedAt })).rejects.toThrow(/title/);
   });
 
   it('validates the current flat export bundle format', () => {
@@ -203,6 +273,30 @@ describe('exportImportRepo', () => {
         }
       }
     });
+  });
+
+  it('repairs legacy zero quotas to one for their original period and exports a valid backup', async () => {
+    const tasks = [
+      makeTask({ id: 'weekly', quota: { count: 0, per: 'week' } }),
+      makeTask({ id: 'monthly', quota: { count: 0, per: 'month' } }),
+      makeTask({ id: 'valid', quota: { count: 3, per: 'week' } }),
+      makeTask({ id: 'no-quota' })
+    ];
+    const payload = makeBackupBundle({ tasks });
+    const validated = validateBackupImportPayload(payload);
+    expect(validated.repairedQuotaCount).toBe(2);
+    expect(tasks[0]).toMatchObject({ quota: { count: 0, per: 'week' } });
+    expectNoDestructiveWrites();
+
+    await replaceAllFromImport(payload as never);
+    const exported = await readAllForExport(validated.meta);
+    expect(exported.tasks).toEqual([
+      { ...tasks[0], quota: { count: 1, per: 'week' } },
+      { ...tasks[1], quota: { count: 1, per: 'month' } },
+      tasks[2],
+      tasks[3]
+    ]);
+    expect(validateBackupImportPayload(exported).repairedQuotaCount).toBe(0);
   });
 
   it('preserves task completionReward during backup validation and restore', async () => {
@@ -400,6 +494,10 @@ describe('exportImportRepo', () => {
     ['negative reward cost', { rewards: [makeReward({ cost: -10 })] }],
     ['zero reward cooldown', { rewards: [makeReward({ cooldownHours: 0 })] }],
     ['fractional task quota', { tasks: [makeTask({ quota: { count: 0.5, per: 'week' } })] }],
+    ['negative task quota', { tasks: [makeTask({ quota: { count: -1, per: 'month' } })] }],
+    ['unsafe task quota', { tasks: [makeTask({ quota: { count: 2 ** 53, per: 'week' } })] }],
+    ['string zero quota', { tasks: [makeTask({ quota: { count: '0', per: 'week' } })] }],
+    ['zero quota with an invalid period', { tasks: [makeTask({ quota: { count: 0, per: 'year' } })] }],
     ['negative task reminder', { tasks: [makeTask({ deadline: updatedAt, reminder: { offsetMinutes: -5 } })] }],
     ['task reminder without deadline', { tasks: [makeTask({ reminder: { offsetMinutes: 5 } })] }],
     ['zero task xp', { tasks: [makeTask({ xpOverride: 0 })] }],

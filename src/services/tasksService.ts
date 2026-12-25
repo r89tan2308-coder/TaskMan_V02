@@ -1,8 +1,14 @@
+import { db } from '../db';
 import {
   createTask as repoCreateTask,
   deleteTask as repoDeleteTask,
+  getCreationUndo,
   listTasks as repoListTasks,
-  updateTask as repoUpdateTask
+  undoTaskAction as repoUndoTaskAction,
+  updateTasks as repoUpdateTasks,
+  type TaskChanges,
+  type TaskUndo,
+  type TaskUpdate
 } from '../db/repositories/tasksRepo';
 import {
   Task,
@@ -19,15 +25,7 @@ import { scheduleAppBadgeRefresh } from './appBadgeService';
 import { normalizeTaskXp } from '../logic/xp';
 import { LoggedTaskEventResult, logTaskEventByTaskId } from './taskEventService';
 
-const generateId = (): string => {
-  const uuid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
-    ? crypto.randomUUID()
-    : undefined;
-  if (uuid) return uuid;
-  const rand = Math.random().toString(16).slice(2);
-  const time = Date.now().toString(16);
-  return `${time}-${rand}-${Math.random().toString(16).slice(2, 10)}`;
-};
+export { TaskConflictError, MissingProjectError, type TaskChanges, type TaskUndo } from '../db/repositories/tasksRepo';
 
 const parseTimestamp = (value?: string) => {
   if (!value) return NaN;
@@ -47,6 +45,10 @@ const normalizeTags = (tags?: string[]) =>
 const normalizeWeekdays = (weekdays?: readonly AllowedWeekday[]) =>
   (normalizeAllowedWeekdays(weekdays) ?? []).join('|');
 
+const normalizeChecklist = (items?: TaskChecklistItem[]) =>
+  JSON.stringify([...(items ?? [])].sort((a, b) => a.order - b.order)
+    .map(item => [normalizeText(item.text), item.done]));
+
 const isDuplicateTask = (task: Task, input: CreateTaskInput, nowMs: number) => {
   const createdAtMs = parseTimestamp(task.createdAt);
   if (Number.isNaN(createdAtMs)) return false;
@@ -55,9 +57,14 @@ const isDuplicateTask = (task: Task, input: CreateTaskInput, nowMs: number) => {
     normalizeText(task.title) === normalizeText(input.title) &&
     task.periodicity === input.periodicity &&
     task.rarity === input.rarity &&
+    task.bucket === input.bucket &&
     (task.projectId ?? null) === (input.projectId ?? null) &&
     (task.xpOverride ?? null) === (input.xpOverride ?? null) &&
     (task.deadline ?? null) === (input.deadline ?? null) &&
+    task.reminder?.offsetMinutes === input.reminder?.offsetMinutes &&
+    task.quota?.count === input.quota?.count &&
+    task.quota?.per === input.quota?.per &&
+    normalizeChecklist(task.checklist) === normalizeChecklist(input.checklist) &&
     normalizeText(task.comment) === normalizeText(input.comment) &&
     normalizeText(task.completionReward) === normalizeText(input.completionReward) &&
     Boolean(task.progressEnabled) === Boolean(input.progressEnabled) &&
@@ -89,7 +96,16 @@ export interface CreateTaskInput {
   allowedWeekdays?: AllowedWeekday[];
 }
 
-export async function createTask(input: CreateTaskInput): Promise<string> {
+export interface CreateTaskResult {
+  id: string;
+  created: boolean;
+}
+
+interface CreationOptions {
+  allowDuplicate?: boolean;
+}
+
+export async function createTaskWithResult(input: CreateTaskInput, options?: CreationOptions): Promise<CreateTaskResult> {
   const nowMs = Date.now();
   const now = new Date(nowMs).toISOString();
   const sortOrder = nowMs;
@@ -97,12 +113,13 @@ export async function createTask(input: CreateTaskInput): Promise<string> {
   const normalizedInput = {
     ...input,
     ...schedule,
-    xpOverride: input.xpOverride === undefined ? undefined : normalizeTaskXp(input.xpOverride)
+    xpOverride: input.xpOverride === undefined ? undefined : normalizeTaskXp(input.xpOverride),
+    bucket: suggestTaskBucket({ ...input, ...schedule, createdAt: now, updatedAt: now })
   };
-  const existingTasks = await repoListTasks();
-  const duplicate = existingTasks.find((task) => isDuplicateTask(task, normalizedInput, nowMs));
-  if (duplicate) {
-    return duplicate.id;
+  if (!options?.allowDuplicate) {
+    const existingTasks = await repoListTasks();
+    const duplicate = existingTasks.find((task) => isDuplicateTask(task, normalizedInput, nowMs));
+    if (duplicate) return { id: duplicate.id, created: false };
   }
   const bucket = suggestTaskBucket({
     bucket: normalizedInput.bucket,
@@ -122,7 +139,19 @@ export async function createTask(input: CreateTaskInput): Promise<string> {
     updatedAt: now
   });
   scheduleAppBadgeRefresh();
-  return taskId;
+  return { id: taskId, created: true };
+}
+
+export async function createTask(input: CreateTaskInput): Promise<string> {
+  return (await createTaskWithResult(input)).id;
+}
+
+export async function createTaskWithUndo(input: CreateTaskInput, options?: CreationOptions): Promise<CreateTaskResult & { undo?: TaskUndo }> {
+  return db.transaction('rw', [db.tasks, db.appMeta, db.projects], async () => {
+    const result = await createTaskWithResult(input, options);
+    if (!result.created) return result;
+    return { ...result, undo: await getCreationUndo(result.id) };
+  });
 }
 
 export async function listTasks(): Promise<Task[]> {
@@ -132,15 +161,26 @@ export async function listTasks(): Promise<Task[]> {
   return tasks.sort((a, b) => getSortValue(b) - getSortValue(a));
 }
 
-export async function updateTask(task: Task): Promise<void> {
-  const updatedAt = new Date().toISOString();
-  const schedule = normalizeTaskSchedule(task);
-  await repoUpdateTask({ ...task, ...schedule, updatedAt });
+export async function updateTask(expected: Task, changes: TaskChanges): Promise<TaskUndo> {
+  const { undo } = await repoUpdateTasks([{ expected, changes }], 'snapshot');
   scheduleAppBadgeRefresh();
+  return undo;
 }
 
-export async function deleteTask(taskId: string): Promise<void> {
-  await repoDeleteTask(taskId);
+export async function updateTaskFields(updates: TaskUpdate[]): Promise<{ saved: Task[]; undo: TaskUndo }> {
+  const result = await repoUpdateTasks(updates, 'changed-fields');
+  scheduleAppBadgeRefresh();
+  return result;
+}
+
+export async function deleteTask(expected: Task): Promise<TaskUndo> {
+  const undo = await repoDeleteTask(expected);
+  scheduleAppBadgeRefresh();
+  return undo;
+}
+
+export async function undoTaskAction(action: TaskUndo): Promise<void> {
+  await repoUndoTaskAction(action);
   scheduleAppBadgeRefresh();
 }
 

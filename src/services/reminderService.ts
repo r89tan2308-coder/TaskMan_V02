@@ -1,9 +1,8 @@
-import { getAppMetaValue, setAppMetaValue } from '../db/repositories/appMetaRepo';
-import { listEvents } from '../db/repositories/ledgerRepo';
-import { listTasks } from '../db/repositories/tasksRepo';
+import { db } from '../db';
+import { getAppMetaValue, REMINDER_CLAIM_KEY, setAppMetaValue } from '../db/repositories/appMetaRepo';
 import { APP_LOCALE_META_KEY, isAppLocale } from '../i18n/appLocale';
 import { reminderTranslations } from '../i18n/reminders';
-import { getTaskReturnCounts } from '../logic/taskReturnCounts';
+import { createReminderCounter, readTaskReturnCounts } from './taskReturnService';
 import { getNotificationPermissionState, showSafeNotification } from './notificationService';
 
 export type ReminderType = 'eveningReview' | 'morningCheckIn' | 'overdueReminder';
@@ -82,19 +81,20 @@ export const saveReminderSettings = async (settings: ReminderSettings) => {
   await setAppMetaValue(REMINDER_SETTINGS_META_KEY, settings);
 };
 
-export const updateReminderSettings = async (patch: Partial<ReminderSettings>) => {
-  const current = await getReminderSettings();
-  const next = normalizeReminderSettings({
-    ...current,
-    ...patch,
-    lastNotificationShownAt: {
-      ...current.lastNotificationShownAt,
-      ...patch.lastNotificationShownAt
-    }
+export const updateReminderSettings = (patch: Partial<ReminderSettings>) =>
+  db.transaction('rw', db.appMeta, async () => {
+    const current = await getReminderSettings();
+    const next = normalizeReminderSettings({
+      ...current,
+      ...patch,
+      lastNotificationShownAt: {
+        ...current.lastNotificationShownAt,
+        ...patch.lastNotificationShownAt
+      }
+    });
+    await saveReminderSettings(next);
+    return next;
   });
-  await saveReminderSettings(next);
-  return next;
-};
 
 const getRuntimeReminderCopy = async () => {
   const savedLocale = await getAppMetaValue<unknown>(APP_LOCALE_META_KEY);
@@ -135,105 +135,115 @@ const isWithinCooldown = (
   return Number.isFinite(parsed) && now.getTime() - parsed < cooldownMs;
 };
 
-const markReminderShown = async (
-  settings: ReminderSettings,
-  type: ReminderType,
-  now: Date
-) => {
-  await saveReminderSettings({
-    ...settings,
-    lastNotificationShownAt: {
-      ...settings.lastNotificationShownAt,
-      [type]: now.toISOString()
-    }
-  });
+const isDue = (settings: ReminderSettings, type: ReminderType, now: Date) => {
+  if (type === 'overdueReminder') {
+    return settings.overdueReminderEnabled &&
+      !isWithinCooldown(settings, type, now, OVERDUE_REMINDER_COOLDOWN_MS);
+  }
+  const morning = type === 'morningCheckIn';
+  const enabled = morning ? settings.morningCheckInEnabled : settings.eveningReviewEnabled;
+  const time = morning ? settings.morningCheckInTime : settings.eveningReviewTime;
+  return enabled && timeHasPassedToday(time, now) && !wasShownToday(settings, type, now);
 };
 
-const maybeShowReminder = async (
-  settings: ReminderSettings,
-  type: ReminderType,
-  now: Date,
-  title: string
-) => {
-  const shown = await showSafeNotification({
-    tag: `taskman-${type}`,
-    title
+// Only one tab may dispatch at a time. A tab closed mid-delivery loses its
+// reservation after two ticks. Never hold an IndexedDB transaction across a browser call.
+const CLAIM_LIFETIME_MS = 2 * REMINDER_CHECK_INTERVAL_MS;
+type ReminderClaim = { id: string; expiresAt: number };
+const readClaim = () => getAppMetaValue<ReminderClaim>(REMINDER_CLAIM_KEY);
+
+const claimReminder = (type: ReminderType, now: Date) =>
+  db.transaction('rw', db.appMeta, async () => {
+    if (!isDue(await getReminderSettings(), type, now)) return;
+    const previous = await readClaim();
+    const clock = Date.now();
+    if (previous && previous.expiresAt > clock && previous.expiresAt <= clock + CLAIM_LIFETIME_MS) return;
+    const claim: ReminderClaim = {
+      id: globalThis.crypto?.randomUUID?.() ?? `${clock}-${Math.random()}`,
+      expiresAt: clock + CLAIM_LIFETIME_MS
+    };
+    await setAppMetaValue(REMINDER_CLAIM_KEY, claim);
+    return claim;
   });
-  if (shown) {
-    await markReminderShown(settings, type, now);
+
+const finishReminder = (claim: ReminderClaim, type: ReminderType, now: Date, shown: boolean) =>
+  db.transaction('rw', db.appMeta, async () => {
+    // A different tab may have acquired an expired claim, or restored another database.
+    if ((await readClaim())?.id !== claim.id) return;
+    await db.appMeta.delete(REMINDER_CLAIM_KEY);
+    if (!shown) return;
+    const current = await getAppMetaValue<ReminderSettings>(REMINDER_SETTINGS_META_KEY);
+    if (!current) return;
+    const lastShown = current.lastNotificationShownAt?.[type];
+    if (lastShown && Date.parse(lastShown) >= now.getTime()) return;
+    await saveReminderSettings({
+      ...current,
+      lastNotificationShownAt: {
+        ...current.lastNotificationShownAt,
+        [type]: now.toISOString()
+      }
+    });
+  });
+
+const maybeShowReminder = async (type: ReminderType, now: Date, title: string) => {
+  const claim = await claimReminder(type, now);
+  if (!claim) return;
+  let shown = false;
+  try {
+    if (Date.now() < claim.expiresAt) {
+      shown = await showSafeNotification({ tag: `taskman-${type}`, title });
+    }
+  } finally {
+    await finishReminder(claim, type, now, shown);
   }
 };
 
-export const runReminderCheck = async (now = new Date()) => {
+export const runReminderCheck = async (
+  now = new Date(),
+  readCounts: ReturnType<typeof createReminderCounter>['read'] = readTaskReturnCounts
+) => {
   if (getNotificationPermissionState() !== 'granted') return;
 
   const settings = await getReminderSettings();
-  if (
-    !settings.morningCheckInEnabled &&
-    !settings.eveningReviewEnabled &&
-    !settings.overdueReminderEnabled
-  ) {
-    return;
+  const morningDue = isDue(settings, 'morningCheckIn', now);
+  const overdueDue = isDue(settings, 'overdueReminder', now);
+  const eveningDue = isDue(settings, 'eveningReview', now);
+  if (!morningDue && !overdueDue && !eveningDue) return;
+
+  const copy = await getRuntimeReminderCopy();
+  if (morningDue || overdueDue) {
+    const counts = await readCounts(now, { today: morningDue, overdue: overdueDue });
+    if (morningDue && counts.todayIncompleteCount > 0) {
+      return maybeShowReminder('morningCheckIn', now, copy.todayTasks(counts.todayIncompleteCount));
+    }
+    if (overdueDue && counts.overdueIncompleteCount > 0) {
+      return maybeShowReminder('overdueReminder', now, copy.overdueTasks(counts.overdueIncompleteCount));
+    }
   }
-
-  const [tasks, events, copy] = await Promise.all([
-    listTasks(),
-    listEvents(),
-    getRuntimeReminderCopy()
-  ]);
-  const counts = getTaskReturnCounts(tasks, events, now);
-
-  if (
-    settings.morningCheckInEnabled &&
-    counts.todayIncompleteCount > 0 &&
-    timeHasPassedToday(settings.morningCheckInTime, now) &&
-    !wasShownToday(settings, 'morningCheckIn', now)
-  ) {
-    await maybeShowReminder(
-      settings,
-      'morningCheckIn',
-      now,
-      copy.todayTasks(counts.todayIncompleteCount)
-    );
-    return;
-  }
-
-  if (
-    settings.overdueReminderEnabled &&
-    counts.overdueIncompleteCount > 0 &&
-    !isWithinCooldown(settings, 'overdueReminder', now, OVERDUE_REMINDER_COOLDOWN_MS)
-  ) {
-    await maybeShowReminder(
-      settings,
-      'overdueReminder',
-      now,
-      copy.overdueTasks(counts.overdueIncompleteCount)
-    );
-    return;
-  }
-
-  if (
-    settings.eveningReviewEnabled &&
-    timeHasPassedToday(settings.eveningReviewTime, now) &&
-    !wasShownToday(settings, 'eveningReview', now)
-  ) {
-    await maybeShowReminder(settings, 'eveningReview', now, copy.eveningReview);
+  if (eveningDue) {
+    await maybeShowReminder('eveningReview', now, copy.eveningReview);
   }
 };
 
 export const startReminderRuntime = () => {
   if (typeof window === 'undefined') return () => undefined;
   let disposed = false;
+  let checking = false;
+  const counter = createReminderCounter();
 
   const tick = () => {
-    if (disposed) return;
-    void runReminderCheck();
+    if (disposed || checking) return;
+    checking = true;
+    void runReminderCheck(new Date(), counter.read)
+      .catch(() => { /* Retry transient storage failures on the next tick. */ })
+      .finally(() => { checking = false; });
   };
 
   tick();
   const intervalId = window.setInterval(tick, REMINDER_CHECK_INTERVAL_MS);
   return () => {
     disposed = true;
+    counter.dispose();
     window.clearInterval(intervalId);
   };
 };

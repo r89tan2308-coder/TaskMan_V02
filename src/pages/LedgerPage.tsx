@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { deleteEvent, isProtectedLedgerEvent, listEvents } from '../db/repositories/ledgerRepo';
+import { deleteEvent, isProtectedLedgerEvent, LinkedLedgerEventError, listEvents } from '../db/repositories/ledgerRepo';
 import { LedgerEvent } from '../entities/ledger/types';
 import { Task } from '../entities/task/types';
 import { listTasks } from '../services/tasksService';
@@ -16,6 +16,7 @@ const LEDGER_COPY = {
     delete: 'Удалить',
     deleting: 'Удаление...',
     deleteFailed: 'Не удалось удалить событие.',
+    linked: 'Выполнение и его отмена связаны. Удаление одной из этих записей изменило бы баланс XP.',
     projectCompletionBonus: (xp: string) => `Бонус за завершение проекта: ${xp}`,
     protectedEvent: 'Системное событие'
   },
@@ -28,6 +29,7 @@ const LEDGER_COPY = {
     delete: 'Delete',
     deleting: 'Deleting...',
     deleteFailed: 'Failed to delete event.',
+    linked: 'This completion and its undo are linked. Deleting either entry alone would change the XP balance.',
     projectCompletionBonus: (xp: string) => `Project completion bonus: ${xp}`,
     protectedEvent: 'System event'
   }
@@ -73,7 +75,7 @@ export function LedgerPage({ onBack }: { onBack: () => void }) {
       await deleteEvent(event.id);
       setEvents((prev) => prev.filter((item) => item.id !== event.id));
     } catch (error) {
-      await showAppAlert(copy.deleteFailed);
+      await showAppAlert(error instanceof LinkedLedgerEventError ? copy.linked : copy.deleteFailed);
     } finally {
       setDeletingIds((prev) => prev.filter((id) => id !== event.id));
     }

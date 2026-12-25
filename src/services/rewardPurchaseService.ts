@@ -1,10 +1,15 @@
 import { db } from '../db';
 import { addEvent, listEvents } from '../db/repositories/ledgerRepo';
 import type { LedgerEvent } from '../entities/ledger/types';
+import type { Reward } from '../entities/reward/types';
 import { computeXpBalance } from '../logic/ledger';
+import { lastRewardPurchases, rewardStatus } from '../logic/rewardAvailability';
+import { assertRestoreVersion } from './restoreVersion';
+import { matchesReward } from './rewardsService';
 
 export type RewardPurchaseErrorCode =
   | 'reward-not-found'
+  | 'reward-changed'
   | 'insufficient-xp'
   | 'already-purchased'
   | 'cooldown-active';
@@ -32,40 +37,21 @@ const generateId = (): string => {
   return `${time}-${rand}-${Math.random().toString(16).slice(2, 10)}`;
 };
 
-const getRewardPurchaseEvents = (events: LedgerEvent[], rewardId: string) =>
-  events.filter((event) => event.kind === 'reward' && event.rewardId === rewardId);
-
 export async function purchaseReward(
-  rewardId: string,
+  displayed: Reward,
+  restoreVersion: string | null,
   occurredAt = new Date()
 ): Promise<RewardPurchaseResult> {
-  return db.transaction('rw', [db.rewards, db.ledgerEvents], async () => {
-    const reward = await db.rewards.get(rewardId);
+  return db.transaction('rw', [db.rewards, db.ledgerEvents, db.appMeta], async () => {
+    await assertRestoreVersion(restoreVersion);
+    const reward = await db.rewards.get(displayed.id);
     if (!reward) throw new RewardPurchaseError('reward-not-found');
+    if (!matchesReward(displayed, reward)) throw new RewardPurchaseError('reward-changed');
 
     const events = await listEvents();
     const balance = computeXpBalance(events);
-    if (balance < reward.cost) throw new RewardPurchaseError('insufficient-xp');
-
-    const purchases = getRewardPurchaseEvents(events, reward.id);
-    if (reward.repeatable === false && purchases.length > 0) {
-      throw new RewardPurchaseError('already-purchased');
-    }
-
-    const occurredAtMs = occurredAt.getTime();
-    const cooldownMs =
-      reward.repeatable !== false && reward.cooldownHours
-        ? reward.cooldownHours * 60 * 60 * 1000
-        : 0;
-    if (cooldownMs > 0) {
-      const lastPurchaseAt = purchases.reduce((latest, event) => {
-        const timestamp = Date.parse(event.createdAt);
-        return Number.isNaN(timestamp) ? latest : Math.max(latest, timestamp);
-      }, Number.NEGATIVE_INFINITY);
-      if (occurredAtMs - lastPurchaseAt < cooldownMs) {
-        throw new RewardPurchaseError('cooldown-active');
-      }
-    }
+    const status = rewardStatus(reward, lastRewardPurchases(events), balance, occurredAt.getTime());
+    if (status.state !== 'available') throw new RewardPurchaseError(status.state);
 
     const event: LedgerEvent = {
       id: generateId(),

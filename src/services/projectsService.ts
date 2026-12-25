@@ -5,6 +5,9 @@ import {
   updateProject as repoUpdateProject
 } from '../db/repositories/projectsRepo';
 import { Project, ProjectStatus } from '../entities/project/types';
+import { db } from '../db';
+import { EditConflictError, mergeField } from './editConflict';
+import { assertRestoreVersion } from './restoreVersion';
 
 const PROJECT_STATUS_ORDER: Record<ProjectStatus, number> = {
   active: 0,
@@ -45,17 +48,28 @@ export async function createProject(input: CreateProjectInput): Promise<string> 
   });
 }
 
-export async function updateProject(project: Project): Promise<void> {
-  const title = project.title.trim();
+export async function updateProject(
+  original: Project,
+  draft: Pick<Project, 'title' | 'description' | 'status'>,
+  restoreVersion: string | null
+): Promise<void> {
+  const title = draft.title.trim();
   if (!title) {
     throw new Error('Project title is required');
   }
 
-  await repoUpdateProject({
-    ...project,
-    title,
-    description: normalizeProjectText(project.description),
-    completedAt: normalizeCompletedAt(project.status, project.completedAt)
+  await db.transaction('rw', [db.projects, db.appMeta], async () => {
+    await assertRestoreVersion(restoreVersion);
+    const current = await repoGetProject(original.id);
+    if (!current || current.createdAt !== original.createdAt) throw new EditConflictError('Project not found');
+    const status = mergeField(original.status, draft.status, current.status);
+    await repoUpdateProject({
+      ...current,
+      title: mergeField(original.title.trim(), title, current.title),
+      description: mergeField(normalizeProjectText(original.description), normalizeProjectText(draft.description), current.description),
+      status,
+      completedAt: normalizeCompletedAt(status, current.completedAt)
+    });
   });
 }
 

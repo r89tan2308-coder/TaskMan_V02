@@ -1,3 +1,5 @@
+import { TEMPLATES_KEY, validTemplates } from '../../entities/templates';
+
 type ValidationFailure = (message: string) => never;
 
 const PROTOTYPE_SENSITIVE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -132,10 +134,13 @@ const validateNotes = (value: unknown, path: string, fail: ValidationFailure): v
   const notes = Array.isArray(value)
     ? value
     : requireArray(requireRecord(value, path, fail).notes, `${path}.notes`, fail);
+  const ids = new Set<string>();
   for (const [index, rawNote] of notes.entries()) {
     const notePath = `${path}.notes[${index}]`;
     const note = requireRecord(rawNote, notePath, fail);
-    requireNonEmptyString(note.id, `${notePath}.id`, fail);
+    const id = requireNonEmptyString(note.id, `${notePath}.id`, fail);
+    if (ids.has(id)) fail(`${notePath}.id is a duplicate note id.`);
+    ids.add(id);
     requireString(note.title, `${notePath}.title`, fail);
     requireString(note.summary, `${notePath}.summary`, fail);
     requireString(note.body, `${notePath}.body`, fail);
@@ -214,8 +219,11 @@ export const validateKnownAppMetaValue = (
 ): void => {
   const path = `appMeta.${key}`;
   switch (key) {
+    case TEMPLATES_KEY:
+      if (!validTemplates(value)) fail(`${path} contains invalid templates.`);
+      return;
     case 'interfaceTheme':
-      requireEnum(value, ['classic', 'elegant', 'vault', 'handwritten', 'hud'], path, fail);
+      requireEnum(value, ['classic', 'elegant', 'vault', 'handwritten', 'hud', 'instrument', 'studio3d'], path, fail);
       return;
     case 'appOrientationMode':
       requireEnum(value, ['auto', 'portrait', 'landscape'], path, fail);
@@ -237,6 +245,10 @@ export const validateKnownAppMetaValue = (
       if (typeof value !== 'boolean') fail(`${path} must be a boolean.`);
       return;
     case 'elegantSoundsEnabled':
+    case 'studioRealisticLighting':
+    case 'studioCompletionLiquid':
+    case 'studioTouchDragEnabled':
+    case 'studioDeviceTiltEnabled':
       if (typeof value !== 'boolean') fail(`${path} must be a boolean.`);
       return;
     case 'elegantInterfaceScale':

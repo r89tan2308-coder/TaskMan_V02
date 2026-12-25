@@ -60,7 +60,26 @@ npm run security:scan
 
 `npm run build` runs `typecheck` first and then builds the Vite app into `dist/`.
 
+Run the browser regression tests against a fresh production build with
+`npm run test:e2e`. On a new machine, install the test browser once with
+`npx playwright install chromium`. To use an installed Google Chrome, set
+`PLAYWRIGHT_CHANNEL=chrome` in the test environment.
+
+### Large database check
+
+Run `npm run test:e2e -- e2e/large-dataset.spec.ts --workers=1 --repeat-each=3`
+to measure a production build on an isolated origin. Each run creates 5,000
+synthetic daily tasks and 50,000 completions over the previous ten days.
+It reports milliseconds from reload to the first task (`readyMs`), the number
+of initially rendered cards (`initialCards`) and the time to find the last
+task by title (`searchMs`). Data generation is outside the timed interval.
+Compare medians on the same machine and browser. The test checks the batch
+size, search results and history count independently of hardware speed.
+
 ## Deploy
+
+See the [build verification notes](docs/build-audit-2026-12-25.md) for the December releases
+and the [five-person pilot](docs/pilot-ru.md) for the first-use and offline checks.
 
 Netlify is configured through `netlify.toml` and deploys the Vite build output:
 

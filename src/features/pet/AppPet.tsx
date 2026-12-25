@@ -34,7 +34,7 @@ const TRANSIENT_STATE_TIMEOUTS: Partial<Record<PetVisualState, number>> = {
   failed: 2600,
   running: 1050
 };
-const vexaSpritesheetUrl = new URL('../../assets/pets/vexa/spritesheet.webp', import.meta.url).href;
+const vexaSpritesheetUrl = new URL('../../assets/pets/vexa/vexa-atlas.webp', import.meta.url).href;
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&

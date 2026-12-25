@@ -1,0 +1,153 @@
+/* Studio task editor is eagerly loaded and scoped to its portal theme, so it
+   keeps the same readable layout in Projects, lightweight mode, and the 3D desk. */
+.tm-task-editor-overlay.tm-theme-studio3d {
+  --tm-task-editor-css-height: 100vh;
+  z-index: 440;
+  top: var(--tm-task-editor-visible-top, 0px);
+  bottom: auto;
+  height: var(--tm-task-editor-visible-height, var(--tm-task-editor-css-height));
+  box-sizing: border-box;
+  padding: calc(var(--tm-task-editor-viewport-gap, 1rem) / 2);
+  overflow: hidden;
+  background: rgb(10 21 31 / 64%) !important;
+  backdrop-filter: blur(5px);
+}
+.tm-task-editor-modal.tm-theme-studio3d {
+  height: min(36rem, calc(var(--tm-task-editor-visible-height, var(--tm-task-editor-css-height)) - var(--tm-task-editor-viewport-gap, 1rem)));
+  max-height: calc(var(--tm-task-editor-visible-height, var(--tm-task-editor-css-height)) - var(--tm-task-editor-viewport-gap, 1rem));
+  min-height: 0;
+  box-sizing: border-box;
+  border: 1px solid #8ea5b5 !important;
+  border-radius: 6px !important;
+  color: #243d4d !important;
+  background: linear-gradient(150deg, #edf3f7, #d5e0e8) !important;
+  box-shadow: inset 0 1px 0 #f9fcff, 0 26px 90px rgb(4 16 28 / 45%) !important;
+  font-family: 'Segoe UI', Inter, Arial, sans-serif !important;
+  text-shadow: none !important;
+}
+@supports (height: 100dvh) {
+  .tm-task-editor-overlay.tm-theme-studio3d {
+    --tm-task-editor-css-height: 100dvh;
+  }
+}
+@media (max-width: 520px) {
+  .tm-task-editor-modal.tm-theme-studio3d {
+    height: calc(var(--tm-task-editor-visible-height, var(--tm-task-editor-css-height)) - var(--tm-task-editor-viewport-gap, 0.75rem));
+  }
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-editor-header, .tm-editor-footer) {
+  flex-shrink: 0;
+}
+/* Keep the native editor's body as its only scrolling layout container.
+   Decorative panels must not inherit overflow:hidden; an auto-sized grid row
+   can then collapse to the remaining space and clip its textarea/add controls
+   without increasing the body's scrollHeight. Content-sized rows cannot shrink. */
+.tm-task-editor-modal.tm-theme-studio3d .tm-editor-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  align-content: start;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scroll-padding-block: 0.6rem;
+  scrollbar-color: #819aa9 #dae5ec;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-editor-chip-panel, .tm-editor-subpanel) {
+  height: auto;
+  min-height: max-content;
+  max-height: none;
+  overflow: visible;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-editor-body, .tm-editor-core-grid, .tm-editor-repeat-grid, .tm-editor-checklist-row) > * {
+  min-width: 0;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-input, .tm-select) {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.tm-task-editor-modal.tm-theme-studio3d textarea.tm-input {
+  display: block;
+  min-height: 6.25rem;
+  resize: vertical;
+}
+@media (any-pointer: coarse) {
+  .tm-task-editor-modal.tm-theme-studio3d :is(.tm-input, .tm-select) {
+    /* Prevent iOS focus-zoom from displacing the modal above the keyboard. */
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .tm-task-editor-modal.tm-theme-studio3d :is(.tm-button, .tm-editor-chip) {
+    min-height: 44px;
+  }
+}
+.tm-task-editor-modal.tm-theme-studio3d::before,
+.tm-task-editor-modal.tm-theme-studio3d::after,
+.tm-task-editor-modal.tm-theme-studio3d .tm-button::before,
+.tm-task-editor-modal.tm-theme-studio3d .tm-button::after {
+  display: none !important;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-title, .tm-label) {
+  color: #254557 !important;
+  font-family: 'Segoe UI', Inter, Arial, sans-serif !important;
+  text-shadow: none !important;
+  letter-spacing: normal;
+}
+.tm-task-editor-modal.tm-theme-studio3d [class*='text-amber'] {
+  color: #4e6b80 !important;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-editor-core, .tm-editor-subpanel, .tm-editor-chip-panel, .tm-panel-soft) {
+  border: 1px solid #adbdc9 !important;
+  border-radius: 4px !important;
+  color: #304e60 !important;
+  background: #e0e9ef !important;
+  box-shadow: inset 0 1px #f5faff !important;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-input, .tm-select) {
+  border: 1px solid #98adbd !important;
+  border-radius: 3px !important;
+  color: #243f52 !important;
+  background: #f3f7fa !important;
+  box-shadow: inset 0 1px 3px rgb(31 54 71 / 6%) !important;
+  font-family: 'Segoe UI', Inter, Arial, sans-serif !important;
+  text-shadow: none !important;
+  accent-color: #4b82a2;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-input, .tm-select)::placeholder {
+  color: #657f90 !important;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-button, .tm-editor-chip) {
+  border: 1px solid #94acbc !important;
+  border-radius: 3px !important;
+  color: #2c4d62 !important;
+  background: linear-gradient(#ecf3f8, #cfdde7) !important;
+  box-shadow: inset 0 1px #f9fcff, 0 1px 3px rgb(27 49 67 / 12%) !important;
+  font-family: 'Segoe UI', Inter, Arial, sans-serif !important;
+  text-shadow: none !important;
+  text-transform: none !important;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(.tm-button-primary, .tm-editor-chip-active) {
+  border-color: #48799a !important;
+  color: #f2faff !important;
+  background: linear-gradient(#547f98, #365f79) !important;
+}
+.tm-task-editor-modal.tm-theme-studio3d .tm-editor-chip-summary {
+  color: #526b7b;
+}
+.tm-task-editor-modal.tm-theme-studio3d .tm-editor-chip-filled .tm-editor-chip-summary {
+  color: #35566b;
+}
+.tm-task-editor-modal.tm-theme-studio3d .tm-editor-chip-active .tm-editor-chip-summary {
+  color: #dbeaf3;
+}
+.tm-task-editor-modal.tm-theme-studio3d .tm-editor-footer {
+  border-top-color: #a8bcc9 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.tm-task-editor-modal.tm-theme-studio3d :is(button, input, select, textarea):focus-visible {
+  outline: 3px solid #639bbb !important;
+  outline-offset: 3px;
+}

@@ -1,60 +1,22 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { getAppMetaValue, setAppMetaValue } from '../db/repositories/appMetaRepo';
+import { showAppAlert } from '../components/AppDialog';
+import { focusSearchResult, type SearchTarget } from '../navigation';
+import {
+  loadSkillsProfile,
+  SkillsConflictError,
+  updateSkillsProfile,
+  type ProfileChange,
+  type SkillsProfile,
+  type StatGroup,
+  type StatItem,
+  type WheelSegment
+} from '../db/repositories/skillsRepo';
 import { useLocale, type AppLocale } from '../i18n/appLocale';
+import { buildDefaultCharacteristics, buildDefaultSegments, buildDefaultSkills, DEFAULT_SCORE } from './skillDefaults';
 
-type WheelSegment = {
-  id: string;
-  name: string;
-  score: number;
-};
-
-type BalanceWheelState = {
-  segments: WheelSegment[];
-};
-
-type StatItem = {
-  id: string;
-  name: string;
-  value: number;
-};
-
-type SkillsStatsState = {
-  characteristics: StatItem[];
-  skills: StatItem[];
-};
-
-type SkillsGoalsState = {
-  characteristics: Record<string, number>;
-  skills: Record<string, number>;
-};
-
-type SkillsNotesState = {
-  characteristics: Record<string, string>;
-  skills: Record<string, string>;
-};
-
-type SkillsSnapshot = {
-  id: string;
-  createdAt: string;
-  segments: WheelSegment[];
-  characteristics: StatItem[];
-  skills: StatItem[];
-};
-
-type SkillsSnapshotsState = {
-  snapshots: SkillsSnapshot[];
-};
-
-const WHEEL_META_KEY = 'balanceWheel';
-const STATS_META_KEY = 'skillsStats';
-const GOALS_META_KEY = 'skillsGoals';
-const NOTES_META_KEY = 'skillsNotes';
-const HISTORY_META_KEY = 'skillsSnapshots';
 const MAX_SCORE = 10;
 const MAX_CHARACTERISTIC = 10;
 const MAX_SKILL = 100;
-const MAX_SNAPSHOTS = 30;
-const DEFAULT_SCORE = 5;
 const DEFAULT_CHARACTERISTIC_VALUE = 6;
 const DEFAULT_SKILL_VALUE = 55;
 const WHEEL_COLORS = [
@@ -102,6 +64,10 @@ const SKILLS_COPY = {
     notePlaceholder: 'Добавить заметку',
     cancel: 'Отмена',
     saving: 'Сохранение...',
+    conflict: 'Данные изменились в другой вкладке. Ваши правки остались в редакторе. Скопируйте нужный текст и заново откройте редактор.',
+    snapshotConflict: 'Снимок уже удалён или изменился в другой вкладке. Список обновлён.',
+    saveFailed: 'Не удалось сохранить изменения. Повторите попытку.',
+    loadFailed: 'Не удалось загрузить профиль навыков.',
     save: 'Сохранить',
     editWheelTitle: 'Редактировать колесо баланса',
     segmentNamePlaceholder: 'Название сферы',
@@ -151,6 +117,10 @@ const SKILLS_COPY = {
     notePlaceholder: 'Add note',
     cancel: 'Cancel',
     saving: 'Saving...',
+    conflict: 'Data changed in another tab. Your edits are still in the editor. Copy any text you need and reopen the editor.',
+    snapshotConflict: 'The snapshot was removed or changed in another tab. The list has been refreshed.',
+    saveFailed: 'Could not save your changes. Please try again.',
+    loadFailed: 'Could not load the skills profile.',
     save: 'Save',
     editWheelTitle: 'Edit balance wheel',
     segmentNamePlaceholder: 'Area name',
@@ -171,76 +141,6 @@ const SKILLS_COPY = {
 
 type SkillsCopy = (typeof SKILLS_COPY)[AppLocale];
 
-const DEFAULT_SEGMENT_NAMES = [
-  'Здоровье',
-  'Работа',
-  'Личная жизнь',
-  'Финансы',
-  'Творчество',
-  'Личностный рост',
-  'Отдых',
-  'Друзья, окружение'
-];
-
-const DEFAULT_SEGMENT_NAMES_EN = [
-  'Health',
-  'Work',
-  'Personal life',
-  'Finance',
-  'Creativity',
-  'Personal growth',
-  'Rest',
-  'Friends, community'
-];
-
-const DEFAULT_CHARACTERISTICS = [
-  { name: 'Выносливость', value: 7 },
-  { name: 'Сила', value: 6 },
-  { name: 'Ловкость', value: 5 },
-  { name: 'Интеллект', value: 7 },
-  { name: 'Харизма', value: 6 },
-  { name: 'Воля', value: 6 },
-  { name: 'Концентрация', value: 6 },
-  { name: 'Гибкость', value: 5 }
-];
-
-const DEFAULT_CHARACTERISTICS_EN = [
-  { name: 'Endurance', value: 7 },
-  { name: 'Strength', value: 6 },
-  { name: 'Agility', value: 5 },
-  { name: 'Intelligence', value: 7 },
-  { name: 'Charisma', value: 6 },
-  { name: 'Willpower', value: 6 },
-  { name: 'Focus', value: 6 },
-  { name: 'Flexibility', value: 5 }
-];
-
-const DEFAULT_LIFE_SKILLS = [
-  { name: 'Готовка', value: 68 },
-  { name: 'Вождение', value: 54 },
-  { name: 'Excel', value: 72 },
-  { name: 'Photoshop', value: 42 },
-  { name: 'Коммуникация', value: 66 },
-  { name: 'Планирование', value: 61 },
-  { name: 'Финансовая грамотность', value: 58 },
-  { name: 'Первая помощь', value: 37 },
-  { name: 'Публичные выступления', value: 40 },
-  { name: 'Домашний ремонт', value: 45 }
-];
-
-const DEFAULT_LIFE_SKILLS_EN = [
-  { name: 'Cooking', value: 68 },
-  { name: 'Driving', value: 54 },
-  { name: 'Excel', value: 72 },
-  { name: 'Photoshop', value: 42 },
-  { name: 'Communication', value: 66 },
-  { name: 'Planning', value: 61 },
-  { name: 'Financial literacy', value: 58 },
-  { name: 'First aid', value: 37 },
-  { name: 'Public speaking', value: 40 },
-  { name: 'Home repair', value: 45 }
-];
-
 const generateId = (): string => {
   const uuid = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -260,27 +160,6 @@ const clampValue = (value: number, maxValue: number) => {
   const safeValue = Number.isFinite(value) ? value : 0;
   return Math.max(0, Math.min(maxValue, Math.round(safeValue)));
 };
-
-const buildDefaultSegments = (locale: AppLocale = 'ru') =>
-  (locale === 'en' ? DEFAULT_SEGMENT_NAMES_EN : DEFAULT_SEGMENT_NAMES).map((name) => ({
-    id: generateId(),
-    name,
-    score: DEFAULT_SCORE
-  }));
-
-const buildDefaultCharacteristics = (locale: AppLocale = 'ru') =>
-  (locale === 'en' ? DEFAULT_CHARACTERISTICS_EN : DEFAULT_CHARACTERISTICS).map((stat) => ({
-    id: generateId(),
-    name: stat.name,
-    value: clampValue(stat.value, MAX_CHARACTERISTIC)
-  }));
-
-const buildDefaultSkills = (locale: AppLocale = 'ru') =>
-  (locale === 'en' ? DEFAULT_LIFE_SKILLS_EN : DEFAULT_LIFE_SKILLS).map((skill) => ({
-    id: generateId(),
-    name: skill.name,
-    value: clampValue(skill.value, MAX_SKILL)
-  }));
 
 const normalizeSegments = (
   segments: WheelSegment[],
@@ -476,11 +355,11 @@ function StatsEditorModal({
       >
         <div className="flex items-center justify-between gap-3">
           <h2 id={titleId} className="text-xl font-semibold tm-title">{title}</h2>
-          <button onClick={onClose} className="tm-button tm-button-ghost">
+          <button onClick={onClose} disabled={saving} className="tm-button tm-button-ghost">
             {copy.close}
           </button>
         </div>
-        <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
+        <fieldset disabled={saving} className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
           {items.map((item) => {
             const goalValue = showGoals
               ? clampValue(goals?.[item.id] ?? goalMax, goalMax)
@@ -560,9 +439,9 @@ function StatsEditorModal({
               </div>
             );
           })}
-        </div>
+        </fieldset>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button onClick={onAdd} className="tm-button tm-button-steel">
+          <button onClick={onAdd} disabled={saving} className="tm-button tm-button-steel">
             {addLabel}
           </button>
           <div className="flex items-center gap-2">
@@ -587,22 +466,30 @@ function StatsEditorModal({
   );
 }
 
-export function SkillsPage() {
+export function SkillsPage({ target }: { target?: SearchTarget }) {
   const { locale } = useLocale();
   const copy = SKILLS_COPY[locale];
-  const [segments, setSegments] = useState<WheelSegment[]>([]);
-  const [characteristics, setCharacteristics] = useState<StatItem[]>([]);
-  const [skills, setSkills] = useState<StatItem[]>([]);
-  const [goals, setGoals] = useState<SkillsGoalsState>({
-    characteristics: {},
-    skills: {}
-  });
-  const [notes, setNotes] = useState<SkillsNotesState>({
-    characteristics: {},
-    skills: {}
-  });
-  const [snapshots, setSnapshots] = useState<SkillsSnapshot[]>([]);
-  const [loading, setLoading] = useState(true);
+  const defaults = useMemo(() => ({
+    segments: buildDefaultSegments(locale),
+    characteristics: buildDefaultCharacteristics(locale),
+    skills: buildDefaultSkills(locale)
+  }), [locale]);
+  const [profile, setProfile] = useState<SkillsProfile | null>(null);
+  const editingProfile = useRef<SkillsProfile | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loading = profile === null;
+  const segments = useMemo(() => profile
+    ? normalizeSegments(profile.segments, copy.fallbackSegment, locale)
+    : [], [profile, copy.fallbackSegment, locale]);
+  const characteristics = useMemo(() => profile
+    ? normalizeStats(profile.characteristics.items, defaults.characteristics, MAX_CHARACTERISTIC, copy.fallbackCharacteristic)
+    : [], [profile, defaults, copy.fallbackCharacteristic]);
+  const skills = useMemo(() => profile
+    ? normalizeStats(profile.skills.items, defaults.skills, MAX_SKILL, copy.fallbackSkill)
+    : [], [profile, defaults, copy.fallbackSkill]);
+  const goals = { characteristics: profile?.characteristics.goals ?? {}, skills: profile?.skills.goals ?? {} };
+  const notes = { characteristics: profile?.characteristics.notes ?? {}, skills: profile?.skills.notes ?? {} };
+  const snapshots = profile?.snapshots ?? [];
   const [editing, setEditing] = useState(false);
   const [draftSegments, setDraftSegments] = useState<WheelSegment[]>([]);
   const [saving, setSaving] = useState(false);
@@ -614,65 +501,24 @@ export function SkillsPage() {
   const [draftGoalSkills, setDraftGoalSkills] = useState<Record<string, number>>({});
   const [draftNotesCharacteristics, setDraftNotesCharacteristics] = useState<Record<string, string>>({});
   const [draftNotesSkills, setDraftNotesSkills] = useState<Record<string, string>>({});
-  const [expandedCharacteristicId, setExpandedCharacteristicId] = useState<string | null>(null);
-  const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
+  const [expandedCharacteristicId, setExpandedCharacteristicId] = useState<string | null>(
+    target?.kind === 'characteristic' ? target.id : null
+  );
+  const [expandedSkillId, setExpandedSkillId] = useState<string | null>(
+    target?.kind === 'skill' ? target.id : null
+  );
   const wheelEditorReturnFocusRef = useRef<HTMLElement | null>(null);
   const wheelEditorTitleId = 'tm-skills-wheel-editor-title';
 
   useEffect(() => {
-    const load = async () => {
-      setLoading(true);
-      const [
-        storedWheel,
-        storedStats,
-        storedGoals,
-        storedNotes,
-        storedHistory
-      ] = await Promise.all([
-        getAppMetaValue<BalanceWheelState>(WHEEL_META_KEY),
-        getAppMetaValue<SkillsStatsState>(STATS_META_KEY),
-        getAppMetaValue<SkillsGoalsState>(GOALS_META_KEY),
-        getAppMetaValue<SkillsNotesState>(NOTES_META_KEY),
-        getAppMetaValue<SkillsSnapshotsState>(HISTORY_META_KEY)
-      ]);
-      const nextSegments = storedWheel?.segments?.length
-        ? normalizeSegments(storedWheel.segments, copy.fallbackSegment, locale)
-        : buildDefaultSegments(locale);
-      const defaultCharacteristics = buildDefaultCharacteristics(locale);
-      const defaultSkills = buildDefaultSkills(locale);
-      const nextCharacteristics = storedStats?.characteristics
-        ? normalizeStats(
-            storedStats.characteristics,
-            defaultCharacteristics,
-            MAX_CHARACTERISTIC,
-            copy.fallbackCharacteristic
-          )
-        : defaultCharacteristics;
-      const nextSkills = storedStats?.skills
-        ? normalizeStats(storedStats.skills, defaultSkills, MAX_SKILL, copy.fallbackSkill)
-        : defaultSkills;
-      setSegments(nextSegments);
-      setCharacteristics(nextCharacteristics);
-      setSkills(nextSkills);
-      const nextGoals = {
-        characteristics: storedGoals?.characteristics ?? {},
-        skills: storedGoals?.skills ?? {}
-      };
-      setGoals(nextGoals);
-      const nextNotes = {
-        characteristics: storedNotes?.characteristics ?? {},
-        skills: storedNotes?.skills ?? {}
-      };
-      setNotes(nextNotes);
-      setSnapshots(
-        Array.isArray(storedHistory?.snapshots)
-          ? storedHistory.snapshots.slice(0, MAX_SNAPSHOTS)
-          : []
-      );
-      setLoading(false);
-    };
-    load();
-  }, [copy.fallbackCharacteristic, copy.fallbackSegment, copy.fallbackSkill, locale]);
+    let cancelled = false;
+    setLoadFailed(false);
+    loadSkillsProfile(defaults).then(
+      saved => { if (!cancelled) setProfile(saved); },
+      () => { if (!cancelled) setLoadFailed(true); }
+    );
+    return () => { cancelled = true; };
+  }, [defaults]);
 
   useEffect(() => {
     if (!editing || typeof document === 'undefined') return;
@@ -719,14 +565,15 @@ export function SkillsPage() {
   }, []);
 
   const openEditor = () => {
-    if (loading) return;
-      const baseSegments = segments.length ? segments : buildDefaultSegments(locale);
-    setDraftSegments(baseSegments.map((segment) => ({ ...segment })));
+    if (loading || saving) return;
+    editingProfile.current = profile;
+    setDraftSegments(segments.map((segment) => ({ ...segment })));
     setEditing(true);
   };
 
   const openCharacteristicsEditor = () => {
-    if (loading) return;
+    if (loading || saving) return;
+    editingProfile.current = profile;
     const baseItems = characteristics.length ? characteristics : buildDefaultCharacteristics(locale);
     setDraftCharacteristics(baseItems.map((item) => ({ ...item })));
     setDraftGoalCharacteristics(buildGoalMap(baseItems, goals.characteristics, MAX_CHARACTERISTIC));
@@ -735,7 +582,8 @@ export function SkillsPage() {
   };
 
   const openSkillsEditor = () => {
-    if (loading) return;
+    if (loading || saving) return;
+    editingProfile.current = profile;
     const baseItems = skills.length ? skills : buildDefaultSkills(locale);
     setDraftSkills(baseItems.map((item) => ({ ...item })));
     setDraftGoalSkills(buildGoalMap(baseItems, goals.skills, MAX_SKILL));
@@ -863,110 +711,58 @@ export function SkillsPage() {
     }));
   };
 
-  const saveDraft = async () => {
+  const saveProfile = async (change: ProfileChange, close?: () => void) => {
+    if (loading || saving) return;
     setSaving(true);
-    const normalized = normalizeSegments(draftSegments, copy.fallbackSegment, locale);
-    await setAppMetaValue(WHEEL_META_KEY, { segments: normalized });
-    setSegments(normalized);
-    setSaving(false);
-    closeEditor();
+    try {
+      setProfile(await updateSkillsProfile(defaults, change));
+      close?.();
+    } catch (error) {
+      if (error instanceof SkillsConflictError) {
+        // Refresh the background only. Retrying the stale draft still checks its original version.
+        setProfile(error.current);
+        await showAppAlert(change.kind === 'delete-snapshot' ? copy.snapshotConflict : copy.conflict);
+      } else {
+        await showAppAlert(copy.saveFailed);
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const saveCharacteristics = async () => {
-    setSaving(true);
-    const normalizedCharacteristics = normalizeStats(
-      draftCharacteristics,
-      buildDefaultCharacteristics(locale),
-      MAX_CHARACTERISTIC,
-      copy.fallbackCharacteristic
-    );
-    const normalizedSkills = normalizeStats(
-      skills,
-      buildDefaultSkills(locale),
-      MAX_SKILL,
-      copy.fallbackSkill
-    );
-    const nextGoals = {
-      characteristics: buildGoalMap(
-        normalizedCharacteristics,
-        draftGoalCharacteristics,
-        MAX_CHARACTERISTIC
-      ),
-      skills: buildGoalMap(skills, goals.skills, MAX_SKILL)
-    };
-    const nextNotes = {
-      characteristics: buildNotesMap(normalizedCharacteristics, draftNotesCharacteristics),
-      skills: buildNotesMap(skills, notes.skills)
-    };
-    await setAppMetaValue(STATS_META_KEY, {
-      characteristics: normalizedCharacteristics,
-      skills: normalizedSkills
-    });
-    await setAppMetaValue(GOALS_META_KEY, nextGoals);
-    await setAppMetaValue(NOTES_META_KEY, nextNotes);
-    setCharacteristics(normalizedCharacteristics);
-    setSkills(normalizedSkills);
-    setGoals(nextGoals);
-    setNotes(nextNotes);
-    setSaving(false);
-    closeCharacteristicsEditor();
+  const saveDraft = () => {
+    if (!editingProfile.current) return;
+    return saveProfile({
+      kind: 'wheel',
+      expected: editingProfile.current.segments,
+      next: normalizeSegments(draftSegments, copy.fallbackSegment, locale)
+    }, closeEditor);
   };
 
-  const saveSkills = async () => {
-    setSaving(true);
-    const normalizedCharacteristics = normalizeStats(
-      characteristics,
-      buildDefaultCharacteristics(locale),
-      MAX_CHARACTERISTIC,
-      copy.fallbackCharacteristic
+  const saveStats = (group: StatGroup) => {
+    if (!editingProfile.current) return;
+    const isSkill = group === 'skills';
+    const max = isSkill ? MAX_SKILL : MAX_CHARACTERISTIC;
+    const items = normalizeStats(
+      isSkill ? draftSkills : draftCharacteristics,
+      defaults[group],
+      max,
+      isSkill ? copy.fallbackSkill : copy.fallbackCharacteristic
     );
-    const normalizedSkills = normalizeStats(
-      draftSkills,
-      buildDefaultSkills(locale),
-      MAX_SKILL,
-      copy.fallbackSkill
-    );
-    const nextGoals = {
-      characteristics: buildGoalMap(characteristics, goals.characteristics, MAX_CHARACTERISTIC),
-      skills: buildGoalMap(normalizedSkills, draftGoalSkills, MAX_SKILL)
-    };
-    const nextNotes = {
-      characteristics: buildNotesMap(characteristics, notes.characteristics),
-      skills: buildNotesMap(normalizedSkills, draftNotesSkills)
-    };
-    await setAppMetaValue(STATS_META_KEY, {
-      characteristics: normalizedCharacteristics,
-      skills: normalizedSkills
-    });
-    await setAppMetaValue(GOALS_META_KEY, nextGoals);
-    await setAppMetaValue(NOTES_META_KEY, nextNotes);
-    setCharacteristics(normalizedCharacteristics);
-    setSkills(normalizedSkills);
-    setGoals(nextGoals);
-    setNotes(nextNotes);
-    setSaving(false);
-    closeSkillsEditor();
+    return saveProfile({
+      kind: 'stats',
+      group,
+      expected: editingProfile.current[group],
+      next: {
+        items,
+        goals: buildGoalMap(items, isSkill ? draftGoalSkills : draftGoalCharacteristics, max),
+        notes: buildNotesMap(items, isSkill ? draftNotesSkills : draftNotesCharacteristics)
+      }
+    }, isSkill ? closeSkillsEditor : closeCharacteristicsEditor);
   };
 
-  const takeSnapshot = async () => {
-    if (loading) return;
-    const snapshot: SkillsSnapshot = {
-      id: generateId(),
-      createdAt: new Date().toISOString(),
-      segments: segments.map((segment) => ({ ...segment })),
-      characteristics: characteristics.map((stat) => ({ ...stat })),
-      skills: skills.map((skill) => ({ ...skill }))
-    };
-    const nextSnapshots = [snapshot, ...snapshots].slice(0, MAX_SNAPSHOTS);
-    setSnapshots(nextSnapshots);
-    await setAppMetaValue(HISTORY_META_KEY, { snapshots: nextSnapshots });
-  };
-
-  const deleteSnapshot = async (id: string) => {
-    const nextSnapshots = snapshots.filter((snapshot) => snapshot.id !== id);
-    setSnapshots(nextSnapshots);
-    await setAppMetaValue(HISTORY_META_KEY, { snapshots: nextSnapshots });
-  };
+  const takeSnapshot = () =>
+    saveProfile({ kind: 'snapshot', id: generateId(), createdAt: new Date().toISOString() });
 
   const segmentAngle = coloredSegments.length ? 360 / coloredSegments.length : 0;
   const balanceAverage = useMemo(() => getAverageScore(segments), [segments]);
@@ -976,6 +772,8 @@ export function SkillsPage() {
   const balanceDisplay = loading ? '--' : `${balanceAverage.toFixed(1)}/${MAX_SCORE}`;
   const segmentsDisplay = loading ? '--' : `${segments.length}`;
   const snapshotsDisplay = loading ? '--' : `${snapshots.length}`;
+
+  if (loadFailed) return <p role="alert">{copy.loadFailed}</p>;
 
   return (
     <div className="min-h-screen">
@@ -1167,6 +965,8 @@ export function SkillsPage() {
                       return (
                         <div
                           key={`${segment.id}-legend`}
+                          tabIndex={-1}
+                          ref={target?.kind === 'segment' && target.id === segment.id ? focusSearchResult : undefined}
                           className="tm-wheel-legend-item"
                           style={legendStyle}
                         >
@@ -1192,6 +992,7 @@ export function SkillsPage() {
             role="button"
             tabIndex={0}
             onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return;
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 openCharacteristicsEditor();
@@ -1229,6 +1030,7 @@ export function SkillsPage() {
                               event.stopPropagation();
                               toggleCharacteristicNote(stat.id);
                             }}
+                            ref={target?.kind === 'characteristic' && target.id === stat.id ? focusSearchResult : undefined}
                             aria-expanded={expandedCharacteristicId === stat.id}
                           >
                             {stat.name}
@@ -1260,6 +1062,7 @@ export function SkillsPage() {
             role="button"
             tabIndex={0}
             onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return;
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 openSkillsEditor();
@@ -1292,6 +1095,7 @@ export function SkillsPage() {
                               event.stopPropagation();
                               toggleSkillNote(skill.id);
                             }}
+                            ref={target?.kind === 'skill' && target.id === skill.id ? focusSearchResult : undefined}
                             aria-expanded={expandedSkillId === skill.id}
                           >
                             {skill.name}
@@ -1351,6 +1155,7 @@ export function SkillsPage() {
                   <h2 className="text-lg font-semibold tm-title">{copy.historyTitle}</h2>
                   <button
                     onClick={takeSnapshot}
+                    disabled={saving || loading}
                     className="tm-button tm-button-gold tm-button-sm"
                   >
                     {copy.takeSnapshot}
@@ -1383,7 +1188,8 @@ export function SkillsPage() {
                               </p>
                             </div>
                             <button
-                              onClick={() => deleteSnapshot(snapshot.id)}
+                              onClick={() => saveProfile({ kind: 'delete-snapshot', expected: snapshot })}
+                              disabled={saving}
                               className="tm-button tm-button-danger tm-button-sm"
                             >
                               {copy.delete}
@@ -1409,11 +1215,11 @@ export function SkillsPage() {
           >
             <div className="flex items-center justify-between gap-3">
               <h2 id={wheelEditorTitleId} className="text-xl font-semibold tm-title">{copy.editWheelTitle}</h2>
-              <button onClick={closeEditor} className="tm-button tm-button-ghost">
+              <button onClick={closeEditor} disabled={saving} className="tm-button tm-button-ghost">
                 {copy.close}
               </button>
             </div>
-            <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
+            <fieldset disabled={saving} className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
               {draftSegments.map((segment) => (
                 <div key={segment.id} className="tm-panel-soft p-3 space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1458,9 +1264,9 @@ export function SkillsPage() {
                   </div>
                 </div>
               ))}
-            </div>
+            </fieldset>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <button onClick={addDraft} className="tm-button tm-button-steel">
+              <button onClick={addDraft} disabled={saving} className="tm-button tm-button-steel">
                 {copy.addSegment}
               </button>
               <div className="flex items-center gap-2">
@@ -1500,7 +1306,7 @@ export function SkillsPage() {
         onGoalChange={updateDraftGoalCharacteristic}
         onNoteChange={updateDraftNoteCharacteristic}
         onClose={closeCharacteristicsEditor}
-        onSave={saveCharacteristics}
+        onSave={() => saveStats('characteristics')}
         saving={saving}
       />
 
@@ -1520,7 +1326,7 @@ export function SkillsPage() {
         onGoalChange={updateDraftGoalSkill}
         onNoteChange={updateDraftNoteSkill}
         onClose={closeSkillsEditor}
-        onSave={saveSkills}
+        onSave={() => saveStats('skills')}
         saving={saving}
       />
     </div>

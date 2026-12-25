@@ -1,3 +1,5 @@
+@import './handwritten-theme.css';
+
 html.tm-font-scale-handwritten {
   font-size: 21.6px;
 }

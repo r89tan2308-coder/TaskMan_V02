@@ -26,13 +26,13 @@ vi.mock('./projectsService', () => ({
 }));
 
 vi.mock('./tasksService', () => ({
-  createTask: vi.fn(),
+  createTaskWithResult: vi.fn(),
   listTasks: vi.fn()
 }));
 
 import { listEvents } from '../db/repositories/ledgerRepo';
 import { createProject, listProjects } from './projectsService';
-import { createTask, listTasks } from './tasksService';
+import { createTaskWithResult, listTasks } from './tasksService';
 import {
   applyPlanImportSelection,
   buildPlanExportPayload,
@@ -48,7 +48,7 @@ const listEventsMock = vi.mocked(listEvents);
 const listProjectsMock = vi.mocked(listProjects);
 const createProjectMock = vi.mocked(createProject);
 const listTasksMock = vi.mocked(listTasks);
-const createTaskMock = vi.mocked(createTask);
+const createTaskMock = vi.mocked(createTaskWithResult);
 
 describe('planTransferService', () => {
   beforeEach(() => {
@@ -76,13 +76,52 @@ describe('planTransferService', () => {
     listProjectsMock.mockResolvedValue([]);
     createProjectMock.mockResolvedValue('project-created');
     listTasksMock.mockResolvedValue([]);
-    createTaskMock.mockResolvedValue('task-created');
+    createTaskMock.mockReset();
+    createTaskMock.mockResolvedValue({ id: 'task-created', created: true });
   });
 
   it('validates plan date strings', () => {
     expect(isPlanDateString('2026-04-15')).toBe(true);
     expect(isPlanDateString('2026-02-30')).toBe(false);
     expect(isPlanDateString('15-04-2026')).toBe(false);
+  });
+
+  it.each(['archived', 'completed'] as const)('round-trips open tasks belonging to a %s project', async (status) => {
+    listProjectsMock.mockResolvedValue([
+      { id: 'project-linked', title: 'Linked project', status, createdAt: '2026-04-01T00:00:00.000Z' },
+      { id: 'project-unused', title: 'Unused project', status, createdAt: '2026-04-01T00:00:00.000Z' }
+    ]);
+    listTasksMock.mockResolvedValue([{
+      id: 'task-linked', title: 'Open task', projectId: 'project-linked', bucket: 'next',
+      rarity: 'common', periodicity: 'one-time', createdAt: '2026-04-01T00:00:00.000Z',
+      updatedAt: '2026-04-01T00:00:00.000Z'
+    }]);
+    const exported = await buildPlanExportPayload();
+    expect(exported.projects).toEqual([expect.objectContaining({ id: 'project-linked', status })]);
+    listProjectsMock.mockResolvedValue([]);
+    listTasksMock.mockResolvedValue([]);
+    const preview = await preparePlanImportPreview(exported);
+    expect(preview.tasks[0]).toMatchObject({ projectClientId: 'project-linked', projectMode: 'create' });
+  });
+
+  it('counts a task reused by the creation service as skipped', async () => {
+    const preview = await preparePlanImportPreview({ schemaVersion: 1, createProjects: [], createTasks: [{
+      title: 'Task created during preview', bucket: 'today', dueDate: null,
+      periodicity: 'one-time', rarity: 'common', value: 5
+    }] });
+    createTaskMock.mockResolvedValue({ id: 'concurrent-task', created: false });
+    const result = await applyPlanImportSelection(preview, buildDefaultPlanImportSelection(preview));
+    expect(result).toMatchObject({ createdTasks: 0, skippedTasks: 1 });
+  });
+
+  it('imports selected tasks in different buckets as separate additions', async () => {
+    const task = { title: 'Read', dueDate: null, periodicity: 'one-time', rarity: 'common', value: 5 };
+    const preview = await preparePlanImportPreview({ schemaVersion: 1, createProjects: [], createTasks: [
+      { ...task, bucket: 'today' }, { ...task, bucket: 'next' }
+    ] });
+    const result = await applyPlanImportSelection(preview, buildDefaultPlanImportSelection(preview));
+    expect(createTaskMock).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ createdTasks: 2, skippedTasks: 0 });
   });
 
   it('converts due date to deadline and back', () => {
@@ -337,6 +376,74 @@ describe('planTransferService', () => {
     expect(preview.tasks[0].projectMode).toBe('create');
     expect(preview.tasks[1].projectMode).toBe('existing');
     expect(preview.tasks[1].projectTitle).toBe('Existing');
+  });
+
+  it('keeps project title and description boundaries when previewing and linking tasks', async () => {
+    listProjectsMock.mockResolvedValue([{
+      id: 'existing', title: 'A|B', description: 'C', status: 'active', createdAt: '2026-04-01T00:00:00.000Z'
+    }]);
+    const task = { title: 'Review', bucket: 'today', dueDate: null, periodicity: 'one-time', rarity: 'common', value: 5 };
+    const preview = await preparePlanImportPreview({
+      schemaVersion: 1,
+      createProjects: [
+        { clientId: 'new', title: 'A', description: 'B|C' },
+        { clientId: 'matched', title: ' a|b ', description: ' c ' }
+      ],
+      createTasks: [{ ...task, projectRef: 'new' }, { ...task, projectRef: 'matched' }]
+    });
+
+    expect(preview.projects.map(project => project.mode)).toEqual(['create', 'reuse']);
+    expect(preview.tasks.map(task => task.projectMode)).toEqual(['create', 'reuse']);
+    const result = await applyPlanImportSelection(preview, buildDefaultPlanImportSelection(preview));
+    expect(result).toMatchObject({ createdProjects: 1, reusedProjects: 1, createdTasks: 2 });
+    expect(createProjectMock).toHaveBeenCalledWith({ title: 'A', description: 'B|C' });
+    expect(createTaskMock.mock.calls.map(([input]) => input.projectId)).toEqual(['project-created', 'existing']);
+  });
+
+  it('distinguishes note and reward fields while skipping true duplicates in storage and the plan', async () => {
+    const task = { title: 'Review', bucket: 'today', periodicity: 'one-time', rarity: 'common' } as const;
+    listTasksMock.mockResolvedValue([{
+      ...task, id: 'existing', comment: 'A|B', completionReward: 'C', xpOverride: 5,
+      createdAt: '2026-04-01T00:00:00.000Z', updatedAt: '2026-04-01T00:00:00.000Z'
+    }]);
+    const incoming = { ...task, dueDate: null, value: 5 };
+    const preview = await preparePlanImportPreview({
+      schemaVersion: 1,
+      createProjects: [],
+      createTasks: [
+        { ...incoming, note: 'A', completionReward: 'B|C' },
+        { ...incoming, note: ' a|b ', completionReward: 'c' },
+        { ...incoming, note: 'a', completionReward: ' b|c ' }
+      ]
+    });
+
+    const selection = buildDefaultPlanImportSelection(preview);
+    expect(selection.taskIds).toEqual(['task:0', 'task:2']);
+    const result = await applyPlanImportSelection(preview, selection);
+    expect(result).toMatchObject({ createdTasks: 1, skippedTasks: 1 });
+    expect(createTaskMock).toHaveBeenCalledTimes(1);
+    expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({ comment: 'A', completionReward: 'B|C' }));
+  });
+
+  it('does not mistake an existing project ID for a temporary project reference', async () => {
+    const projectId = '__new-project:planned';
+    listProjectsMock.mockResolvedValue([{
+      id: projectId, title: 'Existing', status: 'active', createdAt: '2026-04-01T00:00:00.000Z'
+    }]);
+    const task = { title: 'Review', bucket: 'today', periodicity: 'one-time', rarity: 'common' } as const;
+    listTasksMock.mockResolvedValue([{
+      ...task, id: 'existing', projectId, xpOverride: 5,
+      createdAt: '2026-04-01T00:00:00.000Z', updatedAt: '2026-04-01T00:00:00.000Z'
+    }]);
+    const preview = await preparePlanImportPreview({
+      schemaVersion: 1,
+      createProjects: [{ clientId: 'planned', title: 'New project' }],
+      createTasks: [{ ...task, projectRef: 'planned', dueDate: null, value: 5 }]
+    });
+
+    expect(preview.tasks[0].exactDuplicate).toBe(false);
+    await applyPlanImportSelection(preview, buildDefaultPlanImportSelection(preview));
+    expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'project-created' }));
   });
 
   it('rejects preview when projectRef cannot be resolved', async () => {

@@ -1,10 +1,11 @@
 import type { Periodicity, Rarity, TaskBucket } from '../task/types';
+import type { ProjectStatus } from '../project/types';
 
 export interface PlanExportProject {
   id: string;
   title: string;
   description?: string;
-  status: 'active' | 'paused';
+  status: ProjectStatus;
 }
 
 export interface PlanExportTask {

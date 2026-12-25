@@ -1,52 +1,54 @@
 import { LedgerEvent } from '../entities/ledger/types';
 import { StreakPeriod, StreakRule, StreakState } from '../entities/streak/types';
+import {
+  compareTaskEventOrder,
+  isDoneEvent as taskEventIsDone,
+  parseEventTimestamp,
+  reconcileTaskEvents
+} from './taskEventHistory';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type PeriodKeyInfo = { key: string; order: number };
 
-function startOfDayLocal(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+function localCalendarDay(date: Date): number {
+  // Calendar-day ordinals stay consecutive through 23- and 25-hour local days.
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
 }
 
-function periodStepMs(period: StreakPeriod): number {
-  if (period.kind === 'daily') return DAY_MS;
-  if (period.kind === 'weekly') return 7 * DAY_MS;
-  return period.lengthDays * DAY_MS;
+function periodStepDays(period: StreakPeriod): number {
+  if (period.kind === 'daily') return 1;
+  if (period.kind === 'weekly') return 7;
+  return period.lengthDays;
 }
 
 function dailyKey(date: Date): { key: string; order: number } {
-  const order = startOfDayLocal(date);
+  const order = localCalendarDay(date);
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return { key: `${y}-${m}-${d}`, order };
 }
 
-function isoWeek(date: Date): { year: number; week: number; startMs: number } {
-  const d = new Date(date.getTime());
-  d.setHours(0, 0, 0, 0);
+function isoWeek(date: Date): { year: number; week: number; startDay: number } {
+  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
   // ISO week: shift to Thursday
-  d.setDate(d.getDate() + 4 - (d.getDay() || 7));
-  const yearStart = new Date(d.getFullYear(), 0, 1);
-  const week = Math.ceil(((d.getTime() - yearStart.getTime()) / DAY_MS + 1) / 7);
-  // start of week (Monday)
-  const start = new Date(d.getTime());
-  start.setDate(start.getDate() - 3); // back to Monday from Thursday
-  start.setHours(0, 0, 0, 0);
-  return { year: d.getFullYear(), week, startMs: start.getTime() };
+  d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+  const yearStart = Date.UTC(d.getUTCFullYear(), 0, 1);
+  const week = Math.ceil(((d.getTime() - yearStart) / DAY_MS + 1) / 7);
+  return { year: d.getUTCFullYear(), week, startDay: d.getTime() / DAY_MS - 3 };
 }
 
 function weeklyKey(date: Date): { key: string; order: number } {
-  const { year, week, startMs } = isoWeek(date);
+  const { year, week, startDay } = isoWeek(date);
   const key = `${year}-W${String(week).padStart(2, '0')}`;
-  return { key, order: startMs };
+  return { key, order: startDay };
 }
 
 function customKey(date: Date, period: StreakPeriod): { key: string; order: number } {
-  const startMs = startOfDayLocal(date);
-  const stepMs = periodStepMs(period);
-  const order = Math.floor(startMs / stepMs) * stepMs;
+  const day = localCalendarDay(date);
+  const stepDays = periodStepDays(period);
+  const order = Math.floor(day / stepDays) * stepDays;
   return { key: `custom-${order}`, order };
 }
 
@@ -56,40 +58,16 @@ function periodKey(date: Date, period: StreakPeriod): PeriodKeyInfo {
   return customKey(date, period);
 }
 
-function parseEventTimestamp(value: unknown): number {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
-  if (value instanceof Date) return value.getTime();
-  if (typeof value !== 'string') return NaN;
-  const parsed = Date.parse(value);
-  if (!Number.isNaN(parsed)) return parsed;
-  const numericFallback = Number(value);
-  return Number.isFinite(numericFallback) ? numericFallback : NaN;
-}
-
-function taskEventIsDone(event: LedgerEvent): boolean {
-  if (
-    event.note === 'TASK_MISSED' ||
-    event.meta?.eventType === 'TASK_MISSED' ||
-    event.note === 'TASK_UNDO' ||
-    event.note === 'undo' ||
-    event.meta?.eventType === 'TASK_UNDO'
-  ) {
-    return false;
-  }
-  if (event.note === 'TASK_DONE' || event.meta?.eventType === 'TASK_DONE') return true;
-  return event.deltaXp > 0;
-}
-
 function countCurrentQualifiedPeriods(
   entriesByOrder: Map<number, { count: number }>,
   referenceOrder: number,
-  stepMs: number,
+  stepDays: number,
   required: number
 ) {
   let cursorOrder = referenceOrder;
   const referenceEntry = entriesByOrder.get(referenceOrder);
   if (!referenceEntry || referenceEntry.count < required) {
-    cursorOrder -= stepMs;
+    cursorOrder -= stepDays;
   }
 
   let currentCount = 0;
@@ -97,7 +75,7 @@ function countCurrentQualifiedPeriods(
     const entry = entriesByOrder.get(cursorOrder);
     if (!entry || entry.count < required) break;
     currentCount += 1;
-    cursorOrder -= stepMs;
+    cursorOrder -= stepDays;
   }
 
   return currentCount;
@@ -110,7 +88,7 @@ export function computeStreak(
   referenceDate = new Date()
 ): StreakState {
   // Streak считается только по task-событиям (логирование задач), не по наградам/импорту.
-  const taskEvents = events.filter((e) => e.kind === 'task');
+  const taskEvents = reconcileTaskEvents(events);
 
   if (!taskEvents.length) {
     return {
@@ -129,9 +107,10 @@ export function computeStreak(
       timestamp: number;
       completed: boolean;
       createdAt: string;
+      event: LedgerEvent;
     }
   >();
-  const stepMs = periodStepMs(period);
+  const stepDays = periodStepDays(period);
 
   for (const event of taskEvents) {
     if (!event.taskId) continue;
@@ -141,13 +120,14 @@ export function computeStreak(
     const keyInfo = periodKey(date, period);
     const latestKey = `${keyInfo.key}:${event.taskId}`;
     const existing = latestByPeriodTask.get(latestKey);
-    if (!existing || ts > existing.timestamp) {
+    if (!existing || compareTaskEventOrder(event, existing.event) >= 0) {
       latestByPeriodTask.set(latestKey, {
         periodKey: keyInfo.key,
         order: keyInfo.order,
         timestamp: ts,
         completed: taskEventIsDone(event),
-        createdAt: event.createdAt
+        createdAt: event.createdAt,
+        event
       });
     }
   }
@@ -183,7 +163,7 @@ export function computeStreak(
   const currentCount = countCurrentQualifiedPeriods(
     entriesByOrder,
     referenceOrder,
-    stepMs,
+    stepDays,
     required
   );
 
@@ -195,7 +175,7 @@ export function computeStreak(
       const entry = entries[j];
       if (entry.order === cursorOrder && entry.count >= required) {
         length += 1;
-        cursorOrder -= stepMs;
+        cursorOrder -= stepDays;
       } else if (entry.order < cursorOrder) {
         // once we passed the expected cursor, break inner loop
         break;
@@ -220,7 +200,7 @@ export function computeTaskDailyStreak(
 ): StreakState {
   const period: StreakPeriod = { kind: 'daily' };
   const rule: StreakRule = { requiredCountPerPeriod: 1 };
-  const taskEvents = events.filter((event) => event.kind === 'task' && event.taskId === taskId);
+  const taskEvents = reconcileTaskEvents(events).filter((event) => event.taskId === taskId);
 
   if (!taskEvents.length) {
     return {
@@ -233,7 +213,7 @@ export function computeTaskDailyStreak(
 
   const latestByDay = new Map<
     string,
-    { order: number; timestamp: number; completed: boolean; createdAt: string }
+    { order: number; timestamp: number; completed: boolean; createdAt: string; event: LedgerEvent }
   >();
 
   for (const event of taskEvents) {
@@ -244,12 +224,13 @@ export function computeTaskDailyStreak(
     const completed = taskEventIsDone(event);
     const existing = latestByDay.get(dayInfo.key);
 
-    if (!existing || timestamp > existing.timestamp) {
+    if (!existing || compareTaskEventOrder(event, existing.event) >= 0) {
       latestByDay.set(dayInfo.key, {
         order: dayInfo.order,
         timestamp,
         completed,
-        createdAt: event.createdAt
+        createdAt: event.createdAt,
+        event
       });
     }
 
@@ -277,7 +258,7 @@ export function computeTaskDailyStreak(
   const referenceEntry = entriesByOrder.get(referenceOrder);
 
   if (!referenceEntry) {
-    expectedOrder -= DAY_MS;
+    expectedOrder -= 1;
   } else if (!referenceEntry.completed) {
     expectedOrder = NaN;
   }
@@ -286,19 +267,19 @@ export function computeTaskDailyStreak(
     const entry = entriesByOrder.get(expectedOrder);
     if (!entry || !entry.completed) break;
     currentCount += 1;
-    expectedOrder -= DAY_MS;
+    expectedOrder -= 1;
   }
 
   let bestCount = 0;
   for (let index = 0; index < entries.length; index += 1) {
     if (!entries[index].completed) continue;
     let length = 1;
-    let expectedOrder = entries[index].order - DAY_MS;
+    let expectedOrder = entries[index].order - 1;
     for (let innerIndex = index + 1; innerIndex < entries.length; innerIndex += 1) {
       const entry = entries[innerIndex];
       if (entry.order !== expectedOrder || !entry.completed) break;
       length += 1;
-      expectedOrder -= DAY_MS;
+      expectedOrder -= 1;
     }
     if (length > bestCount) bestCount = length;
   }

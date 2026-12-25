@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { StudioViewSettings } from '../features/retro3d/StudioViewSettings';
 import { showAppAlert, showAppConfirm } from '../components/AppDialog';
+import { BackupIndicator, LocalSnapshots, useBackupState } from '../components/LocalBackup';
+import { recordBackupExport, restoreWithSnapshot } from '../services/localSnapshots';
 import {
   readAllForExport,
-  replaceAllFromImport
+  validateBackupImportPayload
 } from '../db/repositories/exportImportRepo';
-import { addEvent } from '../db/repositories/ledgerRepo';
 import type { PlanImportPreview, PlanImportSelection } from '../entities/plan/types';
 import {
   applyPlanImportSelection,
@@ -22,7 +24,7 @@ import {
   type AppLocale
 } from '../i18n/appLocale';
 import { reminderTranslations } from '../i18n/reminders';
-import { getXpBalance } from '../services/xpService';
+import { getXpBalance, parseXpTarget, setXpBalance } from '../services/xpService';
 import {
   getNotificationPermissionState,
   requestNotificationPermission,
@@ -45,9 +47,9 @@ import {
   APP_ORIENTATION_MODES,
   type AppOrientationMode
 } from '../features/orientation/orientationPreferences';
-import { requestPwaUpdate } from '../pwa';
-
-type InterfaceTheme = 'classic' | 'elegant' | 'vault' | 'handwritten' | 'hud' | 'instrument';
+import { APP_BUILD_ID, applyPwaUpdate, getOfflineStatus, requestPwaUpdate, subscribeOfflineStatus } from '../pwa';
+import { useStudioView } from '../features/retro3d/StudioViewProvider';
+import type { InterfaceTheme } from '../styles/themeAssets';
 
 const SETTINGS_COPY = {
   ru: {
@@ -73,7 +75,8 @@ const SETTINGS_COPY = {
       vault: 'Retro',
       handwritten: 'Рукописный',
       hud: 'HUD',
-      instrument: 'Instrumental'
+      instrument: 'Instrumental',
+      studio3d: 'Studio 3D'
     },
     handwrittenHint: 'Фон виден с прозрачностью 20%.',
     showElegantProgressRing: 'Показывать кольцо прогресса дня',
@@ -88,6 +91,14 @@ const SETTINGS_COPY = {
     elegantSoundsHint:
       'Тихие сигналы при сохранении, выполнении, отмене и удалении задач.',
     testElegantSound: 'Проверить звук',
+    studioRealisticLighting: 'Реалистичное освещение',
+    studioRealisticLightingHint:
+      'Мягкие тени и свет, слегка меняющийся с ракурсом. Если выключить, останутся простые контактные тени для меньшей нагрузки.',
+    studioRealisticLightingError: 'Не удалось сохранить настройку освещения. Попробуйте ещё раз.',
+    studioCompletionLiquid: 'Зелёные капли при выполнении',
+    studioCompletionLiquidHint:
+      'Короткий эффект после сохранения выполненной задачи. Отключите для меньшей нагрузки. Не проигрывается при уменьшении анимации.',
+    studioCompletionLiquidError: 'Не удалось сохранить настройку капель. Попробуйте ещё раз.',
     removeBackground: 'Удалить фон',
     failedReadBackground: 'Не удалось прочитать изображение фона.',
     vexaCompanion: 'Vexa-компаньон',
@@ -104,18 +115,30 @@ const SETTINGS_COPY = {
     currentBalance: (xp: number) => `Текущий баланс: ${xp} XP`,
     xpBalance: 'Баланс XP',
     invalidXp: 'Некорректное значение XP.',
+    xpChanged: (xp: number) => `Баланс изменился и теперь составляет ${xp} XP. Проверьте введённое значение и сохраните ещё раз.`,
     failedUpdateXp: 'Не удалось обновить XP.',
     cancel: 'Отмена',
     save: 'Сохранить',
     saving: 'Сохранение...',
     app: 'Приложение',
-    updateApp: 'Обновить приложение',
+    updateApp: 'Проверить обновление',
+    applyUpdate: 'Применить и перезапустить',
+    build: 'Сборка',
+    updateConfirm: 'Сохраните изменения и закройте остальные окна TaskMan. Перезапустить это окно с новой версией? Другие окна не перезагружаются автоматически. Сохранённые задачи и настройки останутся.',
+    updateDraft: 'Сначала сохраните или отмените открытое редактирование и дождитесь завершения операций.',
     updatingApp: 'Обновление...',
+    offline: {
+      preparing: 'Подготавливаем приложение к работе без сети…',
+      ready: 'TaskMan готов к работе без сети.',
+      failed: 'Офлайн-режим пока недоступен. Подключитесь к сети и нажмите «Проверить обновление» для повторной установки.',
+      unsupported: 'В этом браузере офлайн-режим недоступен.'
+    },
     updateStatus: {
       checking: 'Проверяем обновления...',
-      reloading: 'Обновление найдено. Перезагрузка...',
+      pending: 'Обновление готово. Сохраните изменения и нажмите «Применить и перезапустить».',
+      applying: 'Активируем новую версию и перезапускаем это окно…',
       noUpdate: 'Обновлений нет.',
-      error: 'Не удалось обновить приложение.'
+      error: 'Не удалось завершить обновление. Данные не удалены. Проверьте подключение и повторите проверку.'
     },
     allowInBrowser: 'Разрешить в браузере',
     checkNow: 'Проверить сейчас',
@@ -132,7 +155,7 @@ const SETTINGS_COPY = {
     planning: 'Планирование',
     planningDescription: 'Экспортирует план наружу и импортирует новые задачи и проекты обратно.',
     exportPlan: 'Выгрузить план',
-    exportPlanDescription: 'Экспортирует задачи и проекты для внешнего планирования',
+    exportPlanDescription: 'Сохраняет задачи и проекты в JSON. Список для чата можно скопировать на экране «Сегодня». В Studio 3D нажмите ☷ рядом с «+ Задача».',
     importPlan: 'Загрузить план',
     importPlanDescription: 'Импортирует новые задачи и проекты из плана',
     backup: 'Резервная копия',
@@ -148,7 +171,16 @@ const SETTINGS_COPY = {
     importButton: 'Импорт',
     importLoading: 'Импорт...',
     backupExportLoading: 'Экспорт...',
-    replaceConfirmMessage: 'Это полностью заменит локальные данные. Продолжить?',
+    replaceConfirmMessage: 'Это полностью заменит локальные данные. Перед заменой сохраним локальный снимок текущих данных. Продолжить?',
+    exportFailed: 'Не удалось подготовить резервную копию. Повторите попытку.',
+    exportDateFailed: 'Скачивание запрошено, но дату экспорта сохранить не удалось. Проверьте свободное место.',
+    restoreFailed: 'Данные не заменены. Проверьте свободное место для снимка и восстановления.',
+    projectRepair: (count: number) =>
+      `Не найдено проектов — ${count}. Чтобы сохранить задачи и их связи, в копии создадим для них группы «Восстановленный проект» со статусом «На паузе».`,
+    exportRecovered: 'Текущие данные останутся без изменений. Скачать исправленную копию?',
+    idRepair: 'В копии заметки и пункты чек-листа с одинаковыми идентификаторами получат отдельные идентификаторы. Все тексты сохранятся.',
+    quotaRepairMessage: (count: number) =>
+      `Задач с нулевой квотой в старой копии — ${count}. При восстановлении их квота станет равна 1 за исходный период.`,
     continue: 'Продолжить',
     planExported: (projects: number, tasks: number) =>
       `План выгружен: ${projects} ${pluralizeRu(projects, 'проект', 'проекта', 'проектов')}, ${tasks} ${pluralizeRu(tasks, 'задача', 'задачи', 'задач')}.`,
@@ -226,7 +258,8 @@ const SETTINGS_COPY = {
       vault: 'Retro',
       handwritten: 'Handwritten',
       hud: 'HUD',
-      instrument: 'Instrumental'
+      instrument: 'Instrumental',
+      studio3d: 'Studio 3D'
     },
     handwrittenHint: 'The background is shown at 20% opacity.',
     showElegantProgressRing: 'Show the day progress ring',
@@ -241,6 +274,14 @@ const SETTINGS_COPY = {
     elegantSoundsHint:
       'Subtle cues for saving, completing, undoing, and removing tasks.',
     testElegantSound: 'Test sound',
+    studioRealisticLighting: 'Realistic lighting',
+    studioRealisticLightingHint:
+      'Soft shadows and lighting that gently follows the view. Turn off for simpler contact shadows and lower rendering load.',
+    studioRealisticLightingError: 'Could not save the lighting setting. Please try again.',
+    studioCompletionLiquid: 'Green completion liquid',
+    studioCompletionLiquidHint:
+      'A short effect after a completed task is saved. Turn off for lower rendering load. Does not play with reduced motion.',
+    studioCompletionLiquidError: 'Could not save the liquid effect setting. Please try again.',
     removeBackground: 'Remove background',
     failedReadBackground: 'Failed to read background image.',
     vexaCompanion: 'Vexa companion',
@@ -257,18 +298,30 @@ const SETTINGS_COPY = {
     currentBalance: (xp: number) => `Current balance: ${xp} XP`,
     xpBalance: 'XP balance',
     invalidXp: 'Invalid XP value.',
+    xpChanged: (xp: number) => `The balance changed to ${xp} XP. Review your entry and save again.`,
     failedUpdateXp: 'Failed to update XP.',
     cancel: 'Cancel',
     save: 'Save',
     saving: 'Saving...',
     app: 'Application',
-    updateApp: 'Update app',
+    updateApp: 'Check for updates',
+    applyUpdate: 'Apply and restart',
+    build: 'Build',
+    updateConfirm: 'Save your changes and close other TaskMan windows. Restart this window with the new version? Other windows will not reload automatically. Saved tasks and settings will remain.',
+    updateDraft: 'Save or cancel the open edit first and wait for current operations to finish.',
     updatingApp: 'Updating...',
+    offline: {
+      preparing: 'Preparing the app for offline use…',
+      ready: 'TaskMan is ready to use offline.',
+      failed: 'Offline mode is unavailable. Connect to the internet and check for updates to retry installation.',
+      unsupported: 'Offline mode is unavailable in this browser.'
+    },
     updateStatus: {
       checking: 'Checking for updates...',
-      reloading: 'Update found. Reloading...',
+      pending: 'Update ready. Save your changes, then choose Apply and restart.',
+      applying: 'Activating the new version and restarting this window…',
       noUpdate: 'No updates available.',
-      error: 'Failed to update the app.'
+      error: 'The update did not finish. No data was deleted. Check your connection and try checking again.'
     },
     allowInBrowser: 'Allow in browser',
     checkNow: 'Check now',
@@ -285,7 +338,7 @@ const SETTINGS_COPY = {
     planning: 'Planning',
     planningDescription: 'Exports the plan out and imports new tasks and projects back in.',
     exportPlan: 'Export plan',
-    exportPlanDescription: 'Exports tasks and projects for external planning',
+    exportPlanDescription: 'Saves tasks and projects as JSON. To copy a list for chat, go to Today. In Studio 3D, tap ☷ next to New task.',
     importPlan: 'Import plan',
     importPlanDescription: 'Imports new tasks and projects from a plan',
     backup: 'Backup',
@@ -300,7 +353,16 @@ const SETTINGS_COPY = {
     importButton: 'Import',
     importLoading: 'Import...',
     backupExportLoading: 'Export...',
-    replaceConfirmMessage: 'This will fully replace local data. Continue?',
+    replaceConfirmMessage: 'This will fully replace local data. We will save a local snapshot of your current data first. Continue?',
+    exportFailed: 'Could not prepare the backup. Please try again.',
+    exportDateFailed: 'Download requested, but the export date could not be saved. Check available storage.',
+    restoreFailed: 'No data was replaced. Check available storage for the snapshot and restore.',
+    projectRepair: (count: number) =>
+      `Missing projects — ${count}. The copy will preserve their tasks and links using paused “Recovered project” groups.`,
+    exportRecovered: 'Your current data will stay unchanged. Download the repaired copy?',
+    idRepair: 'Notes and checklist items with duplicate IDs will receive separate IDs in the copy. All texts will be kept.',
+    quotaRepairMessage: (count: number) =>
+      `This older backup contains ${count} ${count === 1 ? 'task' : 'tasks'} with a zero quota. Restoring sets each quota to 1 for its original period.`,
     continue: 'Continue',
     planExported: (projects: number, tasks: number) =>
       `Plan exported: ${projects} project${projects === 1 ? '' : 's'}, ${tasks} task${tasks === 1 ? '' : 's'}.`,
@@ -390,18 +452,14 @@ const getPlanPreviewNote = (value?: string, maxLength = 120) => {
   return trimmed.length > maxLength ? `${trimmed.slice(0, maxLength - 1)}…` : trimmed;
 };
 
-const generateId = (): string => {
-  const uuid =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  return `settings-${uuid}`;
-};
-
 export function SettingsPage({
   onNavigate,
   interfaceTheme,
   onInterfaceChange,
+  studioRealisticLighting,
+  onStudioRealisticLightingChange,
+  studioCompletionLiquid,
+  onStudioCompletionLiquidChange,
   appOrientationMode,
   onAppOrientationModeChange,
   elegantProgressRingEnabled,
@@ -422,6 +480,10 @@ export function SettingsPage({
   onNavigate: (target: 'ledger' | 'log' | 'manual' | 'tetris') => void;
   interfaceTheme: InterfaceTheme;
   onInterfaceChange: (theme: InterfaceTheme) => Promise<void>;
+  studioRealisticLighting: boolean;
+  onStudioRealisticLightingChange: (enabled: boolean) => Promise<void>;
+  studioCompletionLiquid: boolean;
+  onStudioCompletionLiquidChange: (enabled: boolean) => Promise<void>;
   appOrientationMode: AppOrientationMode;
   onAppOrientationModeChange: (mode: AppOrientationMode) => Promise<void>;
   elegantProgressRingEnabled: boolean;
@@ -440,11 +502,22 @@ export function SettingsPage({
   tetrisAvailable: boolean;
 }) {
   const [exporting, setExporting] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const backupState = useBackupState();
   const [updating, setUpdating] = useState(false);
+  const offlineStatus = useSyncExternalStore(subscribeOfflineStatus, getOfflineStatus);
   const [updateStatus, setUpdateStatus] = useState<
-    'idle' | 'checking' | 'reloading' | 'no-update' | 'error'
+    'idle' | 'checking' | 'pending' | 'applying' | 'no-update' | 'error'
   >('idle');
+  const updateActionRef = useRef(false);
+  const studioViewSettings = useStudioView();
   const [interfaceOpen, setInterfaceOpen] = useState(false);
+  const [savingStudioLighting, setSavingStudioLighting] = useState(false);
+  const [studioLightingError, setStudioLightingError] = useState(false);
+  const [savingStudioLiquid, setSavingStudioLiquid] = useState(false);
+  const [studioLiquidError, setStudioLiquidError] = useState(false);
+  const studioLightingPendingRef = useRef(false);
+  const studioLiquidPendingRef = useRef(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferGuideOpen, setTransferGuideOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -477,6 +550,11 @@ export function SettingsPage({
   const reminderCopy = reminderTranslations[locale];
   const importExportGuide = getImportExportGuide(locale);
   const planPreviewOpen = Boolean(planPreview);
+  const updateBlockedByDraft = editingXp || planPreviewOpen || savingXp || planImporting || planImportApplying
+    || exporting || backupBusy || planExporting || savingStudioLighting || savingStudioLiquid
+    || studioViewSettings.savingTouchDrag || studioViewSettings.savingDeviceTilt;
+  const updateDraftRef = useRef(updateBlockedByDraft);
+  updateDraftRef.current = updateBlockedByDraft;
   const planPreviewTitleId = 'tm-plan-preview-title';
 
   const interfaceLabel =
@@ -490,12 +568,16 @@ export function SettingsPage({
       ? copy.themeLabels.hud
       : interfaceTheme === 'instrument'
       ? copy.themeLabels.instrument
+      : interfaceTheme === 'studio3d'
+      ? copy.themeLabels.studio3d
       : copy.themeLabels.classic;
   const updateStatusLabel =
     updateStatus === 'checking'
       ? copy.updateStatus.checking
-      : updateStatus === 'reloading'
-      ? copy.updateStatus.reloading
+      : updateStatus === 'pending'
+      ? copy.updateStatus.pending
+      : updateStatus === 'applying'
+      ? copy.updateStatus.applying
       : updateStatus === 'no-update'
       ? copy.updateStatus.noUpdate
       : updateStatus === 'error'
@@ -504,7 +586,7 @@ export function SettingsPage({
   const updateStatusClass =
     updateStatus === 'error'
       ? 'text-red-300/80'
-      : updateStatus === 'reloading'
+      : updateStatus === 'pending'
       ? 'text-emerald-200/80'
       : 'text-amber-200/70';
   const notificationPermissionLabel =
@@ -571,19 +653,37 @@ export function SettingsPage({
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;
-    link.click();
-    URL.revokeObjectURL(url);
+    try {
+      link.click();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
   };
 
   const handleExport = async () => {
-    if (exporting) return;
+    if (exporting || backupBusy) return;
     setExporting(true);
+    const exportedAt = Date.now();
     try {
+      let recovery = '';
       const payload = await readAllForExport({
         schemaVersion: 1,
-        exportedAt: new Date(Date.now()).toISOString()
+        exportedAt: new Date(exportedAt).toISOString()
+      }, (projects, ids) => {
+        recovery = [projects ? copy.projectRepair(projects) : '', ids ? copy.idRepair : ''].filter(Boolean).join(' ');
       });
+      if (recovery && !await showAppConfirm({
+        message: `${recovery} ${copy.exportRecovered}`,
+        confirmLabel: copy.downloadBackup
+      })) return;
       downloadJsonFile('taskman-export.json', payload);
+      try {
+        await recordBackupExport(exportedAt);
+      } catch {
+        await showAppAlert(copy.exportDateFailed);
+      }
+    } catch {
+      await showAppAlert(copy.exportFailed);
     } finally {
       setExporting(false);
     }
@@ -596,22 +696,33 @@ export function SettingsPage({
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    setBackupBusy(true);
+    try {
+      const backup = validateBackupImportPayload(JSON.parse(await file.text()), { recoverProjects: true });
+      const message = [
+        backup.repairedQuotaCount ? copy.quotaRepairMessage(backup.repairedQuotaCount) : '',
+        backup.recoveredProjectCount ? copy.projectRepair(backup.recoveredProjectCount) : '',
+        copy.replaceConfirmMessage
+      ].filter(Boolean).join(' ');
+      const confirmed = await showAppConfirm({
+        message,
+        confirmLabel: copy.continue,
+        tone: 'danger'
+      });
+      if (!confirmed) return;
       try {
-        const text = await file.text();
-        const payload = JSON.parse(text);
-        const confirmed = await showAppConfirm({
-          message: copy.replaceConfirmMessage,
-          confirmLabel: copy.continue,
-          tone: 'danger'
-        });
-        if (!confirmed) return;
-        await replaceAllFromImport(payload);
-        window.location.reload();
-      } catch (error) {
-        await showAppAlert(getBackupImportErrorText(error, copy));
-      } finally {
-        event.target.value = '';
+        await restoreWithSnapshot({ backup });
+      } catch {
+        await showAppAlert(copy.restoreFailed);
+        return;
       }
+      window.location.reload();
+    } catch (error) {
+      await showAppAlert(getBackupImportErrorText(error, copy));
+    } finally {
+      setBackupBusy(false);
+      event.target.value = '';
+    }
   };
 
   const handlePlanExport = async () => {
@@ -662,25 +773,38 @@ export function SettingsPage({
   };
 
   const handleUpdateApp = async () => {
-    if (updating) return;
+    if (updateActionRef.current) return;
+    updateActionRef.current = true;
     setUpdating(true);
     setUpdateStatus('checking');
     try {
       const result = await requestPwaUpdate();
-      if (result === 'updated') {
-        setUpdateStatus('reloading');
-        window.setTimeout(() => {
-          window.location.reload();
-        }, 350);
-        window.setTimeout(() => {
-          setUpdating(false);
-        }, 5000);
-        return;
-      }
-      setUpdateStatus('no-update');
-      setUpdating(false);
+      setUpdateStatus(result === 'unavailable' ? 'idle' : result);
     } catch (error) {
       setUpdateStatus('error');
+    } finally {
+      updateActionRef.current = false;
+      setUpdating(false);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    if (updateActionRef.current || updateDraftRef.current) return;
+    updateActionRef.current = true;
+    setUpdating(true);
+    try {
+      const confirmed = await showAppConfirm({ message: copy.updateConfirm,
+        confirmLabel: copy.applyUpdate, cancelLabel: copy.cancel });
+      if (!confirmed) return;
+      if (updateDraftRef.current) { await showAppAlert(copy.updateDraft); return; }
+      setUpdateStatus('applying');
+      const result = await applyPwaUpdate(true);
+      if (result === 'no-update') setUpdateStatus('no-update');
+      if (result === 'unavailable') setUpdateStatus('idle');
+    } catch {
+      setUpdateStatus('error');
+    } finally {
+      updateActionRef.current = false;
       setUpdating(false);
     }
   };
@@ -768,9 +892,34 @@ export function SettingsPage({
     setNotificationsOpen((prev) => !prev);
   };
 
-  const handleThemeChange = async (next: InterfaceTheme) => {
-    if (next === interfaceTheme) return;
-    await onInterfaceChange(next);
+  const handleStudioLightingChange = async (enabled: boolean) => {
+    if (studioLightingPendingRef.current || enabled === studioRealisticLighting) return;
+    studioLightingPendingRef.current = true;
+    setSavingStudioLighting(true);
+    setStudioLightingError(false);
+    try {
+      await onStudioRealisticLightingChange(enabled);
+    } catch {
+      setStudioLightingError(true);
+    } finally {
+      studioLightingPendingRef.current = false;
+      setSavingStudioLighting(false);
+    }
+  };
+
+  const handleStudioLiquidChange = async (enabled: boolean) => {
+    if (studioLiquidPendingRef.current || enabled === studioCompletionLiquid) return;
+    studioLiquidPendingRef.current = true;
+    setSavingStudioLiquid(true);
+    setStudioLiquidError(false);
+    try {
+      await onStudioCompletionLiquidChange(enabled);
+    } catch {
+      setStudioLiquidError(true);
+    } finally {
+      studioLiquidPendingRef.current = false;
+      setSavingStudioLiquid(false);
+    }
   };
 
   const handleLocaleChange = async (next: AppLocale) => {
@@ -811,30 +960,21 @@ export function SettingsPage({
   };
 
   const handleSaveXp = async () => {
-    const parsed = Number(xpDraft);
-    if (!Number.isFinite(parsed)) {
+    if (savingXp) return;
+    const target = parseXpTarget(xpDraft);
+    if (target === null) {
       await showAppAlert(copy.invalidXp);
-      return;
-    }
-
-    const target = Math.trunc(parsed);
-    const delta = target - xp;
-    if (delta === 0) {
-      setEditingXp(false);
       return;
     }
 
     setSavingXp(true);
     try {
-      await addEvent({
-        id: generateId(),
-        kind: 'adjustment',
-        deltaXp: delta,
-        createdAt: new Date().toISOString(),
-        note: 'xp-adjust'
-      });
-      const nextXp = await getXpBalance();
-      setXp(nextXp);
+      const result = await setXpBalance(xp, target);
+      setXp(result.balance);
+      if (result.conflict) {
+        await showAppAlert(copy.xpChanged(result.balance));
+        return;
+      }
       setEditingXp(false);
     } catch (error) {
       await showAppAlert(copy.failedUpdateXp);
@@ -1014,7 +1154,7 @@ export function SettingsPage({
                 <div className="tm-segmented-control" role="group" aria-label={copy.style}>
                   <button
                     type="button"
-                    onClick={() => handleThemeChange('classic')}
+                    onClick={() => onInterfaceChange('classic')}
                     className={`tm-button tm-segmented-item ${
                       interfaceTheme === 'classic' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
                     }`}
@@ -1024,7 +1164,7 @@ export function SettingsPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleThemeChange('elegant')}
+                    onClick={() => onInterfaceChange('elegant')}
                     className={`tm-button tm-segmented-item ${
                       interfaceTheme === 'elegant' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
                     }`}
@@ -1034,7 +1174,7 @@ export function SettingsPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleThemeChange('vault')}
+                    onClick={() => onInterfaceChange('vault')}
                     className={`tm-button tm-segmented-item ${
                       interfaceTheme === 'vault' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
                     }`}
@@ -1044,7 +1184,7 @@ export function SettingsPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleThemeChange('handwritten')}
+                    onClick={() => onInterfaceChange('handwritten')}
                     className={`tm-button tm-segmented-item ${
                       interfaceTheme === 'handwritten' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
                     }`}
@@ -1054,7 +1194,7 @@ export function SettingsPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleThemeChange('hud')}
+                    onClick={() => onInterfaceChange('hud')}
                     className={`tm-button tm-segmented-item ${
                       interfaceTheme === 'hud' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
                     }`}
@@ -1064,13 +1204,23 @@ export function SettingsPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleThemeChange('instrument')}
+                    onClick={() => onInterfaceChange('instrument')}
                     className={`tm-button tm-segmented-item ${
                       interfaceTheme === 'instrument' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
                     }`}
                     aria-pressed={interfaceTheme === 'instrument'}
                   >
                     {copy.themeLabels.instrument}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onInterfaceChange('studio3d')}
+                    className={`tm-button tm-segmented-item ${
+                      interfaceTheme === 'studio3d' ? 'tm-button-gold is-selected' : 'tm-button-ghost'
+                    }`}
+                    aria-pressed={interfaceTheme === 'studio3d'}
+                  >
+                    {copy.themeLabels.studio3d}
                   </button>
                 </div>
                 <div className="border-t border-amber-400/10 pt-3 space-y-2">
@@ -1106,6 +1256,55 @@ export function SettingsPage({
                     {copy.orientationHint}
                   </p>
                 </div>
+                {interfaceTheme === 'studio3d' ? (
+                  <div className="tm-studio-settings-options rounded-lg border border-amber-400/15 bg-black/10 p-3 space-y-3">
+                    <StudioViewSettings />
+                    <div aria-busy={savingStudioLighting}>
+                      <label className="flex flex-wrap items-center gap-2 text-sm tm-label">
+                        <input
+                          type="checkbox"
+                          checked={studioRealisticLighting}
+                          disabled={savingStudioLighting}
+                          onChange={(event) => void handleStudioLightingChange(event.target.checked)}
+                          aria-describedby={`tm-studio-lighting-hint${studioLightingError ? ' tm-studio-lighting-error' : ''}`}
+                          className="h-4 w-4 accent-amber-500"
+                        />
+                        {copy.studioRealisticLighting}
+                      </label>
+                      <p id="tm-studio-lighting-hint" className="text-xs leading-relaxed text-amber-200/60">
+                        {copy.studioRealisticLightingHint}
+                      </p>
+                      {savingStudioLighting ? <p role="status" className="text-xs">{copy.saving}</p> : null}
+                      {studioLightingError ? (
+                        <p id="tm-studio-lighting-error" role="alert" className="text-xs text-red-300">
+                          {copy.studioRealisticLightingError}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div aria-busy={savingStudioLiquid}>
+                      <label className="flex flex-wrap items-center gap-2 text-sm tm-label">
+                        <input
+                          type="checkbox"
+                          checked={studioCompletionLiquid}
+                          disabled={savingStudioLiquid}
+                          onChange={(event) => void handleStudioLiquidChange(event.target.checked)}
+                          aria-describedby={`tm-studio-liquid-hint${studioLiquidError ? ' tm-studio-liquid-error' : ''}`}
+                          className="h-4 w-4 accent-amber-500"
+                        />
+                        {copy.studioCompletionLiquid}
+                      </label>
+                      <p id="tm-studio-liquid-hint" className="text-xs leading-relaxed text-amber-200/60">
+                        {copy.studioCompletionLiquidHint}
+                      </p>
+                      {savingStudioLiquid ? <p role="status" className="text-xs">{copy.saving}</p> : null}
+                      {studioLiquidError ? (
+                        <p id="tm-studio-liquid-error" role="alert" className="text-xs text-red-300">
+                          {copy.studioCompletionLiquidError}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
                 {interfaceTheme === 'elegant' ? (
                   <div className="tm-elegant-settings-options rounded-lg border border-amber-400/15 bg-black/10 p-3">
                     <div className="tm-elegant-behavior-settings">
@@ -1304,13 +1503,26 @@ export function SettingsPage({
           </div>
           <div className="space-y-2">
             <p className="tm-label">{copy.app}</p>
+            <p className="text-xs text-amber-200/70" data-taskman-build={APP_BUILD_ID}>
+              {copy.build}: <code>{APP_BUILD_ID}</code>
+            </p>
+            <p className="text-xs text-amber-200/80" role="status">
+              {copy.offline[offlineStatus]}
+            </p>
             <button
               onClick={handleUpdateApp}
-              disabled={updating}
+              disabled={updating || offlineStatus === 'unsupported'}
               className="tm-button tm-button-primary"
             >
               {updating ? copy.updatingApp : copy.updateApp}
             </button>
+            {updateStatus === 'pending' ? <div className="space-y-2">
+              <button type="button" onClick={() => void handleApplyUpdate()}
+                disabled={updating || updateBlockedByDraft} className="tm-button tm-button-primary">
+                {copy.applyUpdate}
+              </button>
+              {updateBlockedByDraft ? <p className="text-xs text-amber-200/70" role="status">{copy.updateDraft}</p> : null}
+            </div> : null}
             {updateStatus !== 'idle' ? (
               <p className={`text-xs ${updateStatusClass}`} role="status" aria-live="polite">
                 {updateStatusLabel}
@@ -1443,6 +1655,7 @@ export function SettingsPage({
             <p className="tm-settings-data-note max-w-2xl text-xs leading-relaxed text-amber-200/65">
               {copy.dataNote}
             </p>
+            <BackupIndicator state={backupState} />
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={handleTransferToggle}
@@ -1560,7 +1773,7 @@ export function SettingsPage({
                     <div className="tm-transfer-actions">
                       <button
                         onClick={handleExport}
-                        disabled={exporting}
+                        disabled={exporting || backupBusy}
                         className="tm-button tm-button-gold"
                       >
                         {exporting ? copy.backupExportLoading : copy.downloadBackup}
@@ -1577,6 +1790,7 @@ export function SettingsPage({
                     <div className="tm-transfer-actions">
                       <button
                         onClick={handleImportClick}
+                        disabled={updateBlockedByDraft}
                         className="tm-button tm-button-primary"
                       >
                         {copy.restoreBackup}
@@ -1584,6 +1798,8 @@ export function SettingsPage({
                     </div>
                   </div>
                 </div>
+                {backupState && <LocalSnapshots state={backupState} disabled={updateBlockedByDraft}
+                  setBusy={setBackupBusy} />}
                 {planStatus ? (
                   <p
                     className={`text-xs ${

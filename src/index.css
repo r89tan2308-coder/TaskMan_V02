@@ -1,7 +1,3 @@
-@import './styles/handwritten-theme.css';
-@import './styles/handdrawn.css';
-@import './styles/hud-theme.css';
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -115,7 +111,7 @@
   .tm-app.tm-app-today {
     background-image:
       linear-gradient(180deg, rgba(14, 11, 9, 0.55), rgba(10, 8, 7, 0.7)),
-      url('./assets/parchment-texture.png');
+      var(--tm-classic-parchment, none);
     background-size: cover, cover;
     background-position: center, center;
     background-repeat: no-repeat, no-repeat;
@@ -1988,7 +1984,7 @@
   }
 
   .tm-task-editor-modal.tm-theme-classic {
-    --tm-classic-parchment: url('./assets/parchment-texture.png');
+    --tm-classic-parchment: url('./assets/parchment-texture.webp');
     border-radius: 0.42rem;
     border: 2px solid #070605;
     background:
@@ -3400,7 +3396,7 @@
   }
 
   .tm-app.tm-theme-classic {
-    --tm-classic-parchment: url('./assets/parchment-texture.png');
+    --tm-classic-parchment: url('./assets/parchment-texture.webp');
     --tm-font-title: 'Friz Quadrata', 'Book Antiqua', 'Palatino Linotype', 'Georgia', serif;
     --tm-font-body: 'Friz Quadrata', 'Book Antiqua', 'Palatino Linotype', 'Georgia', serif;
     --tm-text: #d8bd7a;
@@ -6241,6 +6237,34 @@
     animation: tm-today-feedback-in 180ms ease-out;
   }
 
+  .tm-today-feedback-toast.tm-task-action-notice {
+    /* Above the pet (64) and Studio scene (120), below the task menu (160). */
+    z-index: 130;
+    bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.25rem 0.65rem 0.25rem 1rem;
+    gap: 0.3rem;
+    border-radius: 1.1rem;
+    color: #fff7e5;
+    font-size: 0.875rem;
+    line-height: 1.3;
+    pointer-events: none;
+  }
+
+  .tm-task-action-notice button {
+    pointer-events: auto;
+    min-height: 44px;
+    padding: 0 0.45rem;
+    font-weight: 650;
+    color: #ffda87;
+    white-space: nowrap;
+  }
+
+  .tm-task-action-notice button:hover,
+  .tm-task-action-notice button:focus-visible {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
 @keyframes tm-today-feedback-in {
   from {
     opacity: 0;
@@ -6670,6 +6694,7 @@
 /* Portal task editor scroll contract. This stays outside Tailwind layers so theme
    rules and utility classes cannot accidentally disable the inner scroll area. */
 .tm-task-editor-overlay {
+  z-index: 220;
   --tm-task-editor-viewport-gap: 1rem;
   align-items: flex-start;
   padding: calc(var(--tm-task-editor-viewport-gap) / 2);
@@ -6770,7 +6795,7 @@
   background-color: #17130f;
   background-image:
     linear-gradient(180deg, rgba(12, 13, 15, 0.54), rgba(9, 9, 10, 0.7)),
-    url('./assets/parchment-texture.png');
+    var(--tm-classic-parchment);
   background-size: cover, cover;
   background-position: center top, center top;
   background-repeat: no-repeat, no-repeat;
