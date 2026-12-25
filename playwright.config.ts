@@ -14,7 +14,9 @@ export default defineConfig({
       name: 'studio',
       testMatch: studioSuites,
       workers: 1,
-      timeout: 180_000,
+      // Full desktop wheel, drag and keyboard sequences can take over three
+      // minutes under SwiftShader. Keep the per-assertion deadline separate.
+      timeout: 360_000,
       expect: { timeout: 20_000 },
       use: { trace: { mode: 'retain-on-failure', screenshots: false } }
     }
