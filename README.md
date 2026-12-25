@@ -81,15 +81,21 @@ size, search results and history count independently of hardware speed.
 See the [build verification notes](docs/build-audit-2026-12-25.md) for the December releases
 and the [five-person pilot](docs/pilot-ru.md) for the first-use and offline checks.
 
-Netlify is configured through `netlify.toml` and deploys the Vite build output:
+[GitHub Actions](.github/workflows/ci.yml) publishes pushes to `main` to the existing
+Netlify site after both the application tests and the repository security scan succeed.
+Pull requests, other branches and tags cannot deploy. A run for an older commit stops
+before upload if `main` has moved on.
 
-```toml
-[build]
-  command = "npm run build"
-  publish = "dist"
-```
+The release job downloads the scanned ZIP of the exact `dist/` tested by Playwright.
+It checks the artifact digest, sends the ZIP to Netlify and waits for the published
+deploy ID. The Netlify deploy title records the Git commit. Vite copies
+[`public/_redirects`](public/_redirects) to the ZIP root for SPA routes.
 
-SPA fallback is enabled so app routes resolve to `index.html`.
+Keep Netlify's own builds stopped and the GitHub `production` environment limited
+to the `main` branch. Only the publish step uses its `NETLIFY_AUTH_TOKEN` secret.
+If access expires, replace that environment secret and rerun the failed job for
+the current tip of `main`. Release artifacts expire after seven days.
+After that, rerun the entire workflow to rebuild and retest.
 
 ## Repository Hygiene
 
