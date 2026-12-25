@@ -114,6 +114,35 @@ describe('reminder settings across tabs', () => {
       .toBe(at(20).toISOString());
   });
 
+  it('respects a pending reservation when the second tab clock is slightly behind', async () => {
+    await updateReminderSettings({ eveningReviewEnabled: true });
+    const time = at(20).getTime();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(time);
+    try {
+      vi.mocked(showSafeNotification).mockImplementationOnce(async () => {
+        clock.mockReturnValue(time - 250);
+        await runReminderCheck(at(20));
+        return true;
+      });
+      await runReminderCheck(at(20));
+      expect(showSafeNotification).toHaveBeenCalledOnce();
+      expect(harness.records.has(REMINDER_CLAIM_KEY)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('recovers from a reservation left far in the future after a clock correction', async () => {
+    await updateReminderSettings({ eveningReviewEnabled: true });
+    await harness.db.appMeta.put({
+      key: REMINDER_CLAIM_KEY, value: { id: 'old-clock', expiresAt: Date.now() + 3_600_000 },
+      updatedAt: at(19).toISOString()
+    });
+    await runReminderCheck(at(20));
+    expect(showSafeNotification).toHaveBeenCalledOnce();
+    expect(harness.records.has(REMINDER_CLAIM_KEY)).toBe(false);
+  });
+
   it('retains a newer timestamp written by another client during delivery', async () => {
     await updateReminderSettings({ eveningReviewEnabled: true });
     vi.mocked(showSafeNotification).mockImplementationOnce(async () => {

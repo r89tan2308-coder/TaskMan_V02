@@ -149,6 +149,9 @@ const isDue = (settings: ReminderSettings, type: ReminderType, now: Date) => {
 // Only one tab may dispatch at a time. A tab closed mid-delivery loses its
 // reservation after two ticks. Never hold an IndexedDB transaction across a browser call.
 const CLAIM_LIFETIME_MS = 2 * REMINDER_CHECK_INTERVAL_MS;
+// Tabs can disagree slightly about the current time. Allow that difference
+// when validating another tab's expiry, without extending the claim itself.
+const CLAIM_CLOCK_SKEW_MS = 5_000;
 type ReminderClaim = { id: string; expiresAt: number };
 const readClaim = () => getAppMetaValue<ReminderClaim>(REMINDER_CLAIM_KEY);
 
@@ -157,7 +160,8 @@ const claimReminder = (type: ReminderType, now: Date) =>
     if (!isDue(await getReminderSettings(), type, now)) return;
     const previous = await readClaim();
     const clock = Date.now();
-    if (previous && previous.expiresAt > clock && previous.expiresAt <= clock + CLAIM_LIFETIME_MS) return;
+    if (previous && previous.expiresAt > clock &&
+        previous.expiresAt <= clock + CLAIM_LIFETIME_MS + CLAIM_CLOCK_SKEW_MS) return;
     const claim: ReminderClaim = {
       id: globalThis.crypto?.randomUUID?.() ?? `${clock}-${Math.random()}`,
       expiresAt: clock + CLAIM_LIFETIME_MS
